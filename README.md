@@ -23,4 +23,4 @@ pnpm install --ignore-scripts
 DSH_APP_DIR=/path/to/dsh pnpm test
 ```
 
-测试包含当前已安装 DSH 文件沙箱的直接集成测试及真实 Landlock runner 参数生成测试；它们不代表浏览器验收或真实 shell 执行已经通过。
+测试包含当前已安装 DSH 文件沙箱的直接集成测试及真实 bwrap、Landlock provider 参数生成测试；它们不代表浏览器验收或真实 shell 执行已经通过。
