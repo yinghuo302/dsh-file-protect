@@ -1,45 +1,55 @@
+// Grant translation adapted from dsh-extra-paths, Copyright (c) 2026 0x7a76, MIT.
 import { realpathSync, statSync } from 'node:fs'
-import { isAbsolute, parse, relative, resolve, sep } from 'node:path'
+import { posix, win32 } from 'node:path'
 
 /** Only existing physical directories can become grants. */
-export function resolveDirectories(value) {
+export function resolveDirectories(value, options = {}) {
   if (!Array.isArray(value)) return []
-  const result = new Set()
+  const platform = options.platform ?? process.platform
+  const paths = platform === 'win32' ? win32 : posix
+  const realpath = options.realpath ?? realpathSync.native
+  const stat = options.stat ?? statSync
+  const key = value => platform === 'win32' ? value.toLowerCase() : value
+  const result = new Map()
   for (const path of value) {
-    if (typeof path !== 'string' || !isAbsolute(path) || path.includes('\0')) continue
+    if (typeof path !== 'string' || !paths.isAbsolute(path) || /[\x00-\x1f\x7f]/.test(path)) continue
+    // Namespace-prefixed paths have different Win32 parsing and are not accepted.
+    if (platform === 'win32' && (/^(?:\\\\[?.]\\)/.test(path) || !/^(?:[a-zA-Z]:[\\/]|\\\\[^\\/]+[\\/][^\\/]+(?:[\\/]|$))/.test(path))) continue
     try {
-      const normalized = resolve(path)
-      if (normalized === parse(normalized).root) continue
-      const physical = realpathSync.native(normalized)
-      if (physical !== normalized || !statSync(physical).isDirectory()) continue
-      result.add(physical)
+      const normalized = paths.resolve(path)
+      if (key(normalized) === key(paths.parse(normalized).root)) continue
+      const physical = realpath(normalized)
+      if (key(physical) !== key(normalized) || !stat(physical).isDirectory()) continue
+      result.set(key(physical), physical)
     } catch {
       // An unavailable directory never becomes a grant.
     }
   }
-  return [...result]
+  return [...result.values()]
 }
 
-export function containsDirectory(root, target) {
-  const suffix = relative(root, target)
-  return suffix === '' || (suffix !== '..' && !suffix.startsWith(`..${sep}`) && !isAbsolute(suffix))
+export function containsDirectory(root, target, platform = process.platform) {
+  const paths = platform === 'win32' ? win32 : posix
+  const suffix = paths.relative(root, target)
+  return suffix === '' || (suffix !== '..' && !suffix.startsWith(`..${paths.sep}`) && !paths.isAbsolute(suffix))
 }
 
 /** Wrap only the two mutation methods supported by the current fs sandbox. */
-export function wrapFilesystem(inner, getDirectories, fallbackPolicy) {
+export function wrapFilesystem(inner, getDirectories, fallbackPolicy, pathOptions = {}) {
   const methods = new Map()
   for (const [method, policyIndex] of [['writeText', 4], ['editText', 4]]) {
     if (typeof inner[method] !== 'function') continue
     methods.set(method, async (...args) => {
       const policy = args[policyIndex] ?? fallbackPolicy()
       if (policy?.mode === 'workspace-write') {
-        const roots = resolveDirectories(getDirectories())
+        const roots = resolveDirectories(getDirectories(), pathOptions)
         if (roots.length) {
           const target = await inner.resolve(args[0].displayPath)
-          const match = roots.find(root => containsDirectory(root, String(target.targetKey)))
+          const match = roots.find(root => containsDirectory(root, String(target.targetKey), pathOptions.platform))
           if (match) {
             args[0] = target
-            args[policyIndex] = { ...policy, workspaceRoot: match }
+            const { additionalWritableRoots: _callerRoots, ...base } = policy
+            args[policyIndex] = { ...base, mode: 'workspace-write', workspaceRoot: match }
           }
         }
       }
@@ -77,6 +87,22 @@ export function grantLinuxDirectories(confined, original, roots, platform = proc
   return { ...confined, argv: [...head, ...grants, ...argv.slice(boundary)] }
 }
 
+/** Add Seatbelt write rules only to the known sandbox-exec profile shape. */
+export function grantSeatbeltDirectories(confined, original, roots, platform = process.platform) {
+  if (platform !== 'darwin' || !roots.length) return undefined
+  const argv = confined.argv
+  const boundary = argv.length - original.length - 1
+  if (boundary < 3 || argv[boundary] !== '--' || posix.basename(argv[0]) !== 'sandbox-exec' || argv[1] !== '-p' || !argv[2]?.startsWith('(version 1)')) return undefined
+  if (original.some((part, index) => argv[boundary + 1 + index] !== part)) return undefined
+  const forms = roots.map(root => {
+    const quoted = root.replaceAll('\\', '\\\\').replaceAll('"', '\\"')
+    return ` (allow file-write* (subpath "${quoted}"))`
+  }).join('')
+  const next = [...argv]
+  next[2] += forms
+  return { ...confined, argv: next }
+}
+
 export function wrapSandbox(inner, getDirectories, warn = () => {}) {
   let warned = false
   return new Proxy(inner, {
@@ -86,7 +112,7 @@ export function wrapSandbox(inner, getDirectories, warn = () => {}) {
         if (policy.mode !== 'workspace-write') return confined
         const roots = resolveDirectories(getDirectories())
         if (!roots.length) return confined
-        const widened = grantLinuxDirectories(confined, argv, roots)
+        const widened = grantLinuxDirectories(confined, argv, roots) ?? grantSeatbeltDirectories(confined, argv, roots)
         if (widened) return widened
         if (!warned) {
           warned = true

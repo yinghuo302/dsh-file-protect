@@ -2,14 +2,14 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, rmSync, symlinkSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
-import { containsDirectory, grantLinuxDirectories, resolveDirectories, wrapFilesystem, wrapSandbox } from '../sandbox.js'
+import { containsDirectory, grantLinuxDirectories, grantSeatbeltDirectories, resolveDirectories, wrapFilesystem, wrapSandbox } from '../sandbox.js'
 
 const fixture = mkdtempSync(join(process.cwd(), '.writable-test-'))
 const root = join(fixture, 'root')
 const outside = join(fixture, 'outside')
 mkdirSync(root)
 mkdirSync(outside)
-symlinkSync(outside, join(root, 'escape'))
+symlinkSync(outside, join(root, 'escape'), 'junction')
 process.on('exit', () => {
   if (dirname(fixture) === resolve(process.cwd()) && basename(fixture).startsWith('.writable-test-')) {
     rmSync(fixture, { recursive: true, force: true })
@@ -58,6 +58,17 @@ test('Linux runner grants preserve original command and refuse unknown dialects'
   assert.equal(grantLinuxDirectories({ argv: ['unknown', '--', ...command] }, command, [root], 'linux'), undefined)
   assert.equal(grantLinuxDirectories(bwrap, command, [root], 'win32'), undefined)
   assert.equal(grantLinuxDirectories(bwrap, ['other'], [root], 'linux'), undefined)
+})
+
+test('macOS Seatbelt grant preserves profile and quotes paths', () => {
+  const command = ['bash', '-c', 'true']
+  const profile = '(version 1) (allow default) (deny file-write*)'
+  const original = { argv: ['/usr/bin/sandbox-exec', '-p', profile, '--', ...command], enforcement: 'full' }
+  const result = grantSeatbeltDirectories(original, command, ['/some/dir"quote'], 'darwin')
+  assert.equal(result.argv[2], `${profile} (allow file-write* (subpath "/some/dir\\\"quote"))`)
+  assert.deepEqual(result.argv.slice(3), ['--', ...command])
+  assert.equal(grantSeatbeltDirectories(original, command, ['/some/dir'], 'linux'), undefined)
+  assert.equal(grantSeatbeltDirectories({ argv: ['unknown', '-p', profile, '--', ...command] }, command, ['/some/dir'], 'darwin'), undefined)
 })
 
 test('sandbox wrapper preserves read-only policy and reports unsupported runners', async () => {

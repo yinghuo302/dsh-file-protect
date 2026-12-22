@@ -9,14 +9,14 @@ window.__ModuleLoader__.load({
         ctx.inject(['configForms', 'locale'], scope => {
           const namespace = 'writable-directories'
           scope.effect(() => scope.locale.register(namespace, 'zh', {
-            title: '额外可写目录', detail: '每行一个已存在的绝对目录；仅在工作区可写模式生效。当前版本仅支持 Linux shell。',
-            label: '额外可写目录，每行一个', invalid: '请使用非根目录的 Linux 绝对路径。', conflict: '配置已在别处修改；请重新打开本页后再保存。',
+            title: '额外可写目录', detail: '每行一个已存在的绝对目录；仅在工作区可写模式生效。Windows 上仅文件工具支持额外目录。',
+            label: '额外可写目录，每行一个', invalid: '请输入非根目录的 Linux 或 Windows 绝对路径。', conflict: '配置已在别处修改；请重新打开本页后再保存。',
             refused: '设置被拒绝或发生冲突', saved: '已保存', failed: '保存失败：', saving: '保存中…', save: '保存',
             unavailable: '设置尚不可用', readonly: '设置当前不可写',
           }))
           scope.effect(() => scope.locale.register(namespace, 'en', {
-            title: 'Additional writable directories', detail: 'One existing absolute directory per line. Applies in workspace-write mode; shell support is Linux only.',
-            label: 'Additional writable directories, one per line', invalid: 'Enter absolute Linux paths other than the filesystem root.', conflict: 'Settings changed elsewhere; reopen this page before saving.',
+            title: 'Additional writable directories', detail: 'One existing absolute directory per line. Applies in workspace-write mode; on Windows only file tools support additional directories.',
+            label: 'Additional writable directories, one per line', invalid: 'Enter non-root absolute Linux or Windows paths.', conflict: 'Settings changed elsewhere; reopen this page before saving.',
             refused: 'Settings were rejected or changed elsewhere', saved: 'Saved', failed: 'Save failed: ', saving: 'Saving…', save: 'Save',
             unavailable: 'Settings are unavailable', readonly: 'Settings are read-only',
           }))
@@ -41,7 +41,13 @@ window.__ModuleLoader__.load({
             }, [snapshot, dirty])
             async function save() {
               const roots = [...new Set(draft.split(/\r?\n/).map(s => s.trim()).filter(Boolean))]
-              if (roots.some(path => !path.startsWith('/') || path.includes('\0') || path === '/')) {
+              const absolutePath = path => {
+                if (path.includes('\0') || /^(?:\\\\[?.]\\)/.test(path)) return false
+                if (/^\/+[^/]/.test(path)) return true
+                if (/^[a-zA-Z]:[\\/]+[^\\/]/.test(path)) return true
+                return /^\\\\[^\\/]+[\\/][^\\/]+[\\/]+[^\\/]/.test(path)
+              }
+              if (roots.some(path => !absolutePath(path))) {
                 setMessage(t('invalid'))
                 return
               }

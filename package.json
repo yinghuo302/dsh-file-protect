@@ -1,6 +1,7 @@
 {
   "name": "dsh-writable-directories-local",
-  "version": "0.1.0",
+  "version": "0.2.0",
+  "license": "MIT",
   "description": "Configure additional writable directories for the DSH workspace sandbox",
   "type": "module",
   "private": true,
