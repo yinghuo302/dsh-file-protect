@@ -21,22 +21,24 @@ test('current host fs: extra directories, edits, boundaries and read-only', { sk
     const ctx = { reflect: { provide() {} }, sandboxPolicy: { defaultMode: 'workspace-write', resolve: () => policy } }
     const inner = new SandboxedFileSystem(ctx, { cwd: workspace, diffBasisMaxBytes: 1048576 })
     const fs = wrapFilesystem(inner, () => [first, second], () => policy)
-    const localSandboxModule = join(appDir, 'node_modules/@deepseek-ai/dsh-sandbox-local/lib/index.js')
-    const { LocalSandboxProvider } = await import(pathToFileURL(localSandboxModule).href)
-    const provider = Object.create(LocalSandboxProvider.prototype)
-    provider.internals = { chain: ['landlock'] }
-    const sandbox = wrapSandbox(provider, () => [first, second])
-    const baseline = await provider.confine(['bash', '-c', 'true'], policy)
-    const confined = await sandbox.confine(['bash', '-c', 'true'], policy)
-    assert.equal(confined.argv.filter(part => part === '--rw').length, baseline.argv.filter(part => part === '--rw').length + 2)
-    assert.ok(confined.argv.includes(first) && confined.argv.includes(second))
-    const readOnly = await sandbox.confine(['bash', '-c', 'true'], { ...policy, mode: 'read-only' })
-    assert.ok(!readOnly.argv.includes(first) && !readOnly.argv.includes(second))
-    const bubblewrap = Object.create(LocalSandboxProvider.prototype)
-    bubblewrap.internals = { chain: ['bwrap'] }
-    const bwrapConfined = await wrapSandbox(bubblewrap, () => [first, second]).confine(['bash', '-c', 'true'], policy)
-    const separator = bwrapConfined.argv.length - 4
-    assert.deepEqual(bwrapConfined.argv.slice(separator - 6, separator), ['--bind', first, first, '--bind', second, second])
+    if (process.platform === 'linux') {
+      const localSandboxModule = join(appDir, 'node_modules/@deepseek-ai/dsh-sandbox-local/lib/index.js')
+      const { LocalSandboxProvider } = await import(pathToFileURL(localSandboxModule).href)
+      const provider = Object.create(LocalSandboxProvider.prototype)
+      provider.internals = { chain: ['landlock'] }
+      const sandbox = wrapSandbox(provider, () => [first, second])
+      const baseline = await provider.confine(['bash', '-c', 'true'], policy)
+      const confined = await sandbox.confine(['bash', '-c', 'true'], policy)
+      assert.equal(confined.argv.filter(part => part === '--rw').length, baseline.argv.filter(part => part === '--rw').length + 2)
+      assert.ok(confined.argv.includes(first) && confined.argv.includes(second))
+      const readOnly = await sandbox.confine(['bash', '-c', 'true'], { ...policy, mode: 'read-only' })
+      assert.ok(!readOnly.argv.includes(first) && !readOnly.argv.includes(second))
+      const bubblewrap = Object.create(LocalSandboxProvider.prototype)
+      bubblewrap.internals = { chain: ['bwrap'] }
+      const bwrapConfined = await wrapSandbox(bubblewrap, () => [first, second]).confine(['bash', '-c', 'true'], policy)
+      const separator = bwrapConfined.argv.length - 4
+      assert.deepEqual(bwrapConfined.argv.slice(separator - 6, separator), ['--bind', first, first, '--bind', second, second])
+    }
     const file = await inner.resolve(join(first, 'note.txt'))
     await fs.writeText(file, 'before', undefined, undefined, policy)
     await fs.editText(file, { oldString: 'before', newString: 'after', replaceAll: false }, undefined, undefined, policy)

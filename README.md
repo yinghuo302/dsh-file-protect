@@ -21,4 +21,6 @@ pnpm install --ignore-scripts
 DSH_APP_DIR=/path/to/dsh pnpm test
 ```
 
+Windows PowerShell 可使用 `$env:DSH_APP_DIR = 'C:\path\to\dsh'; pnpm test`；路径应指向包含 DSH `node_modules` 的目录。已安装 DSH 文件系统集成测试在 Windows 上会运行，Linux 专用的 runner 参数测试会跳过。
+
 当前测试包含 Windows 路径语义模拟、macOS Seatbelt 参数测试，以及已安装的 Linux DSH 文件沙箱与 bwrap / Landlock provider 参数测试；Windows NTFS 和 macOS 受限进程仍需对应主机实测。
