@@ -1,0 +1,3 @@
+- insert:
+    - id: writable-directories
+      name: 'dsh-writable-directories-local'
