@@ -2,7 +2,7 @@
 import { closeSync, existsSync, mkdtempSync, realpathSync, rmSync, statSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { join, win32 } from 'node:path'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { pathToFileURL } from 'node:url'
 import { parseWindowsProfile, workspaceScopeSid } from './windows-profile.js'
 
 export async function runProfile(profile, command, api, ops) {
@@ -25,8 +25,15 @@ export async function runProfile(profile, command, api, ops) {
     ops.verify(roots, profile.temp)
     ops.setTemp(temp)
     const child = sandbox.spawn({ command: command[0], args: command.slice(1), stdio: 'inherit', ...(ops.control ? { controlFileDescriptor: 7 } : {}) })
-    if (ops.control) ops.closeControl()
-    return (await child.wait()).exitCode
+    let closeError
+    if (ops.control) try { ops.closeControl() } catch (error) { closeError = error }
+    let result
+    try { result = await child.wait() } catch (error) {
+      if (closeError) throw new AggregateError([closeError, error], 'control close and child wait failed')
+      throw error
+    }
+    if (closeError) throw closeError
+    return result.exitCode
   } finally {
     // Upstream keeps workspace ACEs standing and reports cleanup errors without masking the child result.
     try { if (initialized) sandbox.dispose() } catch (error) { ops.reportCleanup(error) }
@@ -34,7 +41,7 @@ export async function runProfile(profile, command, api, ops) {
   }
 }
 
-async function main() {
+export async function main() {
   if (process.platform !== 'win32') throw new Error('Windows ACL runner requires Windows')
   const raw = process.argv.slice(2), separator = raw.indexOf('--')
   if (separator < 0 || !raw[separator + 1]) throw new Error('missing command after --')
@@ -56,12 +63,5 @@ async function main() {
     control: process.env.DSH_SUBPROCESS_CONTROL === 'pipe',
     closeControl: () => closeSync(7),
     reportCleanup: error => process.stderr.write(`windows-acl-run: cleanup: ${error instanceof Error ? error.message : String(error)}\n`),
-  })
-}
-
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
-  main().then(code => { process.exitCode = code }, error => {
-    process.stderr.write(`windows-acl-run: ${error instanceof Error ? error.message : String(error)}\n`)
-    process.exitCode = 127
   })
 }

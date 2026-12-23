@@ -1,5 +1,9 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { mkdtempSync, rmSync, symlinkSync } from 'node:fs'
+import { basename, dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { grantWindowsDirectories, parseWindowsProfile, workspaceScopeSid } from '../windows-profile.js'
 import { runProfile } from '../windows-runner.js'
 import { selectWritableRoots } from '../sandbox.js'
@@ -8,6 +12,20 @@ const profile = ['--workspace', 'C:\\work', '--temp', 'C:\\temp\\session', '--mo
 const command = ['powershell.exe', '-Command', 'hello']
 const runner = 'C:\\dsh\\node_modules\\@deepseek-ai\\dsh-sandbox-windows-acl\\lib\\runner.js'
 const policy = { workspaceRoot: 'C:\\work' }
+
+test('dedicated runner entry executes through a symlink', { skip: process.platform === 'win32' }, () => {
+  const fixture = mkdtempSync(join(process.cwd(), '.writable-test-'))
+  try {
+    const link = join(fixture, 'entry.js')
+    symlinkSync(fileURLToPath(new URL('../windows-entry.js', import.meta.url)), link)
+    const result = spawnSync(process.execPath, [link], { encoding: 'utf8', timeout: 5000 })
+    assert.equal(result.status, 127)
+    assert.match(result.stderr, /windows-acl-run: Windows ACL runner requires Windows/)
+  } finally {
+    if (dirname(fixture) !== resolve(process.cwd()) || !basename(fixture).startsWith('.writable-test-')) throw new Error('refusing to remove unexpected fixture')
+    rmSync(fixture, { recursive: true, force: true })
+  }
+})
 
 test('parse rc.2 profiles strictly with or without seam SIDs', () => {
   assert.equal(parseWindowsProfile(profile).workspace, 'C:\\work')
@@ -96,6 +114,15 @@ test('failures never spawn unrestricted and clean up owned temp', async () => {
     assert.ok(f.events.includes('removeTemp'), phase)
     assert.equal(f.events.includes('dispose:sandbox'), ['spawn', 'wait'].includes(phase))
   }
+})
+
+test('control close failure waits for the child before cleanup', async () => {
+  const f = fixture()
+  f.ops.control = true
+  f.ops.closeControl = () => { f.events.push('closeControl'); throw new Error('close failed') }
+  await assert.rejects(runProfile(base, ['cmd'], f.api, f.ops), /close failed/)
+  assert.ok(f.events.indexOf('wait') > f.events.indexOf('closeControl'))
+  assert.ok(f.events.indexOf('dispose:sandbox') > f.events.indexOf('wait'))
 })
 
 test('cleanup diagnostics do not mask child exit or skip later cleanup', async () => {

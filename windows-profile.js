@@ -41,5 +41,5 @@ export function grantWindowsDirectories(confined, original, roots, policy, platf
   const local = path => /^[a-z]:[\\/]/i.test(path) && !/[\x00-\x1f\x7f]/.test(path)
   if (![profile.workspace, profile.temp, ...roots].every(local)) return undefined
   if (win32.resolve(profile.workspace).toLowerCase() !== win32.resolve(policy.workspaceRoot).toLowerCase()) return undefined
-  return { ...confined, argv: [argv[0], fileURLToPath(new URL('./windows-runner.js', import.meta.url)), '--upstream-runner', argv[1], ...argv.slice(2, boundary), ...roots.flatMap(root => ['--additional-root', root]), ...argv.slice(boundary)] }
+  return { ...confined, argv: [argv[0], fileURLToPath(new URL('./windows-entry.js', import.meta.url)), '--upstream-runner', argv[1], ...argv.slice(2, boundary), ...roots.flatMap(root => ['--additional-root', root]), ...argv.slice(boundary)] }
 }
