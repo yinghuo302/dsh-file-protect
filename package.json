@@ -1,8 +1,8 @@
 {
   "name": "dsh-writable-directories-local",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "license": "MIT",
-  "description": "Configure additional writable directories for the DSH workspace sandbox",
+  "description": "Manage writable directories, hidden paths, and credential masking in DSH",
   "type": "module",
   "private": true,
   "engines": { "node": ">=20", "dsh": ">=0.2.0-0 <0.2.1-0" },

@@ -4,11 +4,19 @@ import { apply, Config } from '../index.js'
 
 test('plugin config defaults to no roots and registers a disposable Cordis hook', () => {
   assert.ok(Config)
+  const defaults = Config({})
+  assert.deepEqual(defaults.hiddenPaths.get(), [])
+  assert.equal(defaults.protectSensitiveNames.get(), true)
+  assert.equal(defaults.maskSecrets.get(), true)
+  const configured = Config({ protectSensitiveNames: false, maskSecrets: false })
+  assert.equal(configured.protectSensitiveNames.get(), false)
+  assert.equal(configured.maskSecrets.get(), false)
   let listener
   const warnings = []
   const ctx = {
     on(name, callback) { assert.equal(name, 'internal/get'); listener = callback },
     effect(callback) { return callback() },
+    inject() {},
     logger: { warn(message) { warnings.push(message) } },
     get sandboxPolicy() {
       return listener(this, 'sandboxPolicy', undefined, () => ({ resolve: () => ({ mode: 'read-only', workspaceRoot: '/' }) }))
@@ -23,7 +31,7 @@ test('plugin config defaults to no roots and registers a disposable Cordis hook'
 
 test('plugin reports when its internal hook is unavailable', () => {
   const warnings = []
-  apply({ on() {}, effect(callback) { return callback() }, sandboxPolicy: {}, logger: { warn(message) { warnings.push(message) } } }, {})
+  apply({ on() {}, inject() {}, effect(callback) { return callback() }, sandboxPolicy: {}, logger: { warn(message) { warnings.push(message) } } }, {})
   assert.equal(warnings.length, 1)
   assert.match(warnings[0], /unavailable/)
 })

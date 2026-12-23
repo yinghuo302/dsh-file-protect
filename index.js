@@ -1,10 +1,14 @@
 import z from '@deepseek-ai/schemastery'
 import { wrapFilesystem, wrapSandbox } from './sandbox.js'
+import { createSecurityGuard, createSecurityPostHandler } from './security.js'
 
 export const name = 'writable-directories'
 export const inject = ['sandboxPolicy']
 export const Config = z.object({
   writableRoots: z.array(z.string()).default([]).volatile(),
+  hiddenPaths: z.array(z.string()).default([]).volatile(),
+  protectSensitiveNames: z.boolean().default(true).volatile(),
+  maskSecrets: z.boolean().default(true).volatile(),
 })
 
 export function apply(ctx, config) {
@@ -15,6 +19,20 @@ export function apply(ctx, config) {
     const field = config?.writableRoots
     return typeof field?.get === 'function' ? field.get() : field
   }
+  const readField = (name, fallback) => {
+    const field = config?.[name]
+    const value = typeof field?.get === 'function' ? field.get() : field
+    return value === undefined ? fallback : value
+  }
+  ctx.inject(['tools'], scope => {
+    const readSecurity = () => ({
+      hiddenPaths: readField('hiddenPaths', []),
+      protectSensitiveNames: readField('protectSensitiveNames', true),
+      maskSecrets: readField('maskSecrets', true),
+    })
+    scope.tools.guard(createSecurityGuard(readSecurity))
+    scope.on('tools/post-execute', createSecurityPostHandler(readSecurity), { prepend: true })
+  })
   const warn = message => ctx.logger.warn(message)
   let interceptions = 0
   ctx.on('internal/get', (reader, service, _error, next) => {
