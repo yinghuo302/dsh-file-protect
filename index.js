@@ -1,11 +1,12 @@
 import z from '@deepseek-ai/schemastery'
-import { wrapFilesystem, wrapSandbox } from './sandbox.js'
+import { selectWritableRoots, wrapFilesystem, wrapSandbox } from './sandbox.js'
 import { createSecurityGuard, createSecurityPostHandler } from './security.js'
 
 export const name = 'writable-directories'
 export const inject = ['sandboxPolicy']
 export const Config = z.object({
   writableRoots: z.array(z.string()).default([]).volatile(),
+  workspaceRoots: z.array(z.object({ workspace: z.string(), roots: z.array(z.string()) })).default([]).volatile(),
   hiddenPaths: z.array(z.string()).default([]).volatile(),
   protectSensitiveNames: z.boolean().default(true).volatile(),
   maskSecrets: z.boolean().default(true).volatile(),
@@ -14,16 +15,14 @@ export const Config = z.object({
 export function apply(ctx, config) {
   let active = true
   ctx.effect(() => () => { active = false })
-  const configured = () => {
-    if (!active) return []
-    const field = config?.writableRoots
-    return typeof field?.get === 'function' ? field.get() : field
-  }
   const readField = (name, fallback) => {
     const field = config?.[name]
     const value = typeof field?.get === 'function' ? field.get() : field
     return value === undefined ? fallback : value
   }
+  const configured = policy => active
+    ? selectWritableRoots(readField('writableRoots', []), readField('workspaceRoots', []), policy?.workspaceRoot)
+    : []
   ctx.inject(['tools'], scope => {
     const readSecurity = () => ({
       hiddenPaths: readField('hiddenPaths', []),

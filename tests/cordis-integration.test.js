@@ -25,13 +25,17 @@ test('Cordis runtime intercepts sandboxed fs service reads', { skip: !appDir }, 
   try {
     await root.plugin(Policy)
     await root.plugin(SandboxedFileSystem, { cwd: workspace, diffBasisMaxBytes: 1048576 })
-    const plugin = await root.plugin(Object.assign(apply, { inject: ['sandboxPolicy'], Config }), { writableRoots: [extra] })
+    const plugin = await root.plugin(Object.assign(apply, { inject: ['sandboxPolicy'], Config }), { workspaceRoots: [{ workspace, roots: [extra] }] })
     let fs
     await root.plugin(Object.assign(ctx => { fs = ctx.fs }, { inject: ['fs'] }))
     assert.ok(fs)
     const target = await fs.resolve(join(extra, 'a.txt'))
     await fs.writeText(target, 'works', undefined, undefined, policy)
     assert.equal(readFileSync(join(extra, 'a.txt'), 'utf8'), 'works')
+    const unrelated = { ...policy, workspaceRoot: join(fixture, 'other-workspace') }
+    const denied = await fs.resolve(join(extra, 'denied.txt'))
+    await assert.rejects(fs.writeText(denied, 'no', undefined, undefined, unrelated), { code: 'FS_SANDBOX_DENIED' })
+    await assert.rejects(fs.writeText(denied, 'no', undefined, undefined, { ...policy, mode: 'read-only' }), { code: 'FS_SANDBOX_DENIED' })
     await plugin.dispose()
     const afterUnload = await fs.resolve(join(extra, 'after-unload.txt'))
     await assert.rejects(fs.writeText(afterUnload, 'no', undefined, undefined, policy), { code: 'FS_SANDBOX_DENIED' })

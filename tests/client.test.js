@@ -10,7 +10,7 @@ test('client bundle and manifest declare the same module identity', async () => 
   assert.ok(source.includes(`id: '${manifest.name}'`))
   assert.equal(manifest.exports['./client'], './client.js')
   assert.equal(manifest.dsh.bundle.patch, './cordis.patch.yml')
-  for (const field of ['writableRoots', 'hiddenPaths', 'protectSensitiveNames', 'maskSecrets']) {
+  for (const field of ['writableRoots', 'workspaceRoots', 'hiddenPaths', 'protectSensitiveNames', 'maskSecrets']) {
     assert.ok(source.includes(`path: ['${field}']`), `${field} must be saved in the settings form`)
   }
 })

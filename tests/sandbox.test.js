@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, rmSync, symlinkSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
-import { containsDirectory, grantLinuxDirectories, grantSeatbeltDirectories, resolveDirectories, wrapFilesystem, wrapSandbox } from '../sandbox.js'
+import { containsDirectory, grantLinuxDirectories, grantSeatbeltDirectories, resolveDirectories, selectWritableRoots, wrapFilesystem, wrapSandbox } from '../sandbox.js'
 
 const fixture = mkdtempSync(join(process.cwd(), '.writable-test-'))
 const root = join(fixture, 'root')
@@ -14,6 +14,25 @@ process.on('exit', () => {
   if (dirname(fixture) === resolve(process.cwd()) && basename(fixture).startsWith('.writable-test-')) {
     rmSync(fixture, { recursive: true, force: true })
   }
+})
+
+test('workspace grants are combined only for an exact workspace identity', () => {
+  const entries = [{ workspace: '/project/a', roots: ['/extra/a', '/extra/shared'] }, { workspace: '/project/b', roots: ['/extra/b'] }]
+  assert.deepEqual(selectWritableRoots(['/global'], entries, '/project/a/'), ['/global', '/extra/a', '/extra/shared'])
+  assert.deepEqual(selectWritableRoots(['/global'], entries, '/project/b'), ['/global', '/extra/b'])
+  for (const workspace of ['/project', '/project/a/sub', undefined, 'relative']) assert.deepEqual(selectWritableRoots(['/global'], entries, workspace), ['/global'])
+  assert.deepEqual(selectWritableRoots([], [{ workspace: 'C:\\Code\\One', roots: ['C:\\Extra'] }], 'c:/code/one', 'win32'), ['C:\\Extra'])
+  assert.deepEqual(selectWritableRoots(['/global'], [{ workspace: '/project/a/../b', roots: ['/extra/a'] }, { workspace: '/project/b', roots: ['/extra/b'] }], '/project/b'), ['/global'])
+  assert.deepEqual(selectWritableRoots([], [{ workspace: '/', roots: ['/extra'] }], '/'), ['/extra'])
+})
+
+test('workspace-scoped shell grants use the current policy', async () => {
+  const command = ['bash']
+  const sandbox = wrapSandbox({ async confine() { return { argv: ['landlock-run', '--ro', '/', '--rw', '/tmp', '--', ...command] } } }, policy => selectWritableRoots([], [{ workspace: '/a', roots: [root] }], policy.workspaceRoot))
+  if (process.platform !== 'linux') return
+  assert.ok((await sandbox.confine(command, { mode: 'workspace-write', workspaceRoot: '/a' })).argv.includes(root))
+  assert.ok(!(await sandbox.confine(command, { mode: 'workspace-write', workspaceRoot: '/b' })).argv.includes(root))
+  assert.ok(!(await sandbox.confine(command, { mode: 'read-only', workspaceRoot: '/a' })).argv.includes(root))
 })
 
 test('only existing physical absolute directories are granted', () => {

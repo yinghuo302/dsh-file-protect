@@ -2,6 +2,23 @@
 import { realpathSync, statSync } from 'node:fs'
 import { posix, win32 } from 'node:path'
 
+/** Scope grants to the exact session workspace, never to a parent or child workspace. */
+export function selectWritableRoots(globalRoots, entries, workspaceRoot, platform = process.platform) {
+  const result = Array.isArray(globalRoots) ? [...globalRoots] : []
+  const paths = platform === 'win32' ? win32 : posix
+  const normalize = value => {
+    if (typeof value !== 'string' || !paths.isAbsolute(value) || /[\x00-\x1f\x7f]/.test(value)) return undefined
+    const normalized = paths.resolve(value)
+    return platform === 'win32' ? normalized.toLowerCase() : normalized
+  }
+  const workspace = normalize(workspaceRoot)
+  if (!workspace || !Array.isArray(entries)) return result
+  const matches = entries.filter(entry => entry && normalize(entry.workspace) === workspace)
+  // Ambiguous configurations fail closed rather than silently combining grants.
+  if (matches.length === 1 && Array.isArray(matches[0].roots)) result.push(...matches[0].roots)
+  return result
+}
+
 /** Only existing physical directories can become grants. */
 export function resolveDirectories(value, options = {}) {
   if (!Array.isArray(value)) return []
@@ -42,7 +59,7 @@ export function wrapFilesystem(inner, getDirectories, fallbackPolicy, pathOption
     methods.set(method, async (...args) => {
       const policy = args[policyIndex] ?? fallbackPolicy()
       if (policy?.mode === 'workspace-write') {
-        const roots = resolveDirectories(getDirectories(), pathOptions)
+        const roots = resolveDirectories(getDirectories(policy), pathOptions)
         if (roots.length) {
           const target = await inner.resolve(args[0].displayPath)
           const match = roots.find(root => containsDirectory(root, String(target.targetKey), pathOptions.platform))
@@ -110,7 +127,7 @@ export function wrapSandbox(inner, getDirectories, warn = () => {}) {
       if (key === 'confine') return async (argv, policy, signal) => {
         const confined = await target.confine(argv, policy, signal)
         if (policy.mode !== 'workspace-write') return confined
-        const roots = resolveDirectories(getDirectories())
+        const roots = resolveDirectories(getDirectories(policy))
         if (!roots.length) return confined
         const widened = grantLinuxDirectories(confined, argv, roots) ?? grantSeatbeltDirectories(confined, argv, roots)
         if (widened) return widened
