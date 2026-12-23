@@ -38,3 +38,14 @@ DSH_APP_DIR=/path/to/dsh pnpm test
 Windows PowerShell 可使用 `$env:DSH_APP_DIR = 'C:\path\to\dsh'; pnpm test`；路径应指向包含 DSH `node_modules` 的目录。已安装 DSH 文件系统集成测试在 Windows 上会运行，Linux 专用的 runner 参数测试会跳过。
 
 当前测试包含 Windows 路径语义模拟、macOS Seatbelt 参数测试，以及已安装的 Linux DSH 文件沙箱与 bwrap / Landlock provider 参数测试；Windows NTFS 和 macOS 受限进程仍需对应主机实测。
+
+另有默认跳过的 Windows 原生 ACL 验收，仅供**可丢弃 Windows 测试机、本地 NTFS 和独立测试账号**使用。它会在当前目录创建专用测试树，并真实修改其中目录的 ACL；虽然会尝试删除测试树，异常退出或 ACL 拒绝可能导致残留，不应在真实工作区或敏感目录执行：
+
+```powershell
+$env:DSH_APP_DIR = 'C:\path\to\dsh' # 包含 DSH node_modules 的目录
+$env:DSH_WINDOWS_ACL_E2E = '1'
+node --test tests/windows-native.test.js
+Remove-Item Env:DSH_WINDOWS_ACL_E2E
+```
+
+该验收会用 DSH 0.2.0-rc.2 的真实 ACL runner 验证主目录和附加目录可写、其他目录和只读模式拒写。它区分命令实际运行后被拒绝与 runner 未启动；测试失败不应被视为成功拒写。**未启用或不在 Windows 时测试会被跳过且命令可能返回 0，必须检查输出中该测试确实通过而不是 SKIP。**超时或进程异常时会保留测试目录，进程和 ACL 的清理无法保证；应检查或销毁测试机，不要扩大清理范围。尚未在 Windows 运行该测试，无法保证权限修改或清理行为。
