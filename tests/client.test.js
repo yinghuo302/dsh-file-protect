@@ -14,3 +14,18 @@ test('client bundle and manifest declare the same module identity', async () => 
     assert.ok(source.includes(`path: ['${field}']`), `${field} must be saved in the settings form`)
   }
 })
+
+test('settings dictionaries cover the same labels and static references', async () => {
+  const source = await readFile(new URL('../client.js', import.meta.url), 'utf8')
+  const keysFor = locale => {
+    const match = source.match(new RegExp(`register\\(namespace, '${locale}', \\{([\\s\\S]*?)\\}\\)`))
+    assert.ok(match, `${locale} dictionary must exist`)
+    return new Set([...match[1].matchAll(/\b([A-Za-z][A-Za-z0-9]*):\s*'/g)].map(part => part[1]))
+  }
+  const chinese = keysFor('zh')
+  const english = keysFor('en')
+  assert.deepEqual([...chinese].sort(), [...english].sort())
+  for (const match of source.matchAll(/\bt\('([A-Za-z][A-Za-z0-9]*)'\)/g)) {
+    assert.ok(chinese.has(match[1]), `${match[1]} must be translated`)
+  }
+})
