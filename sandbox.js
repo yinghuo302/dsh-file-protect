@@ -1,6 +1,7 @@
 // Grant translation adapted from dsh-extra-paths, Copyright (c) 2026 0x7a76, MIT.
 import { realpathSync, statSync } from 'node:fs'
 import { posix, win32 } from 'node:path'
+import { grantWindowsDirectories } from './windows-profile.js'
 
 /** Scope grants to the exact session workspace, never to a parent or child workspace. */
 export function selectWritableRoots(globalRoots, entries, workspaceRoot, platform = process.platform) {
@@ -120,7 +121,7 @@ export function grantSeatbeltDirectories(confined, original, roots, platform = p
   return { ...confined, argv: next }
 }
 
-export function wrapSandbox(inner, getDirectories, warn = () => {}) {
+export function wrapSandbox(inner, getDirectories, warn = () => {}, windowsEnabled = () => false) {
   let warned = false
   return new Proxy(inner, {
     get(target, key) {
@@ -129,7 +130,7 @@ export function wrapSandbox(inner, getDirectories, warn = () => {}) {
         if (policy.mode !== 'workspace-write') return confined
         const roots = resolveDirectories(getDirectories(policy))
         if (!roots.length) return confined
-        const widened = grantLinuxDirectories(confined, argv, roots) ?? grantSeatbeltDirectories(confined, argv, roots)
+        const widened = grantLinuxDirectories(confined, argv, roots) ?? grantSeatbeltDirectories(confined, argv, roots) ?? (windowsEnabled() ? grantWindowsDirectories(confined, argv, roots, policy) : undefined)
         if (widened) return widened
         if (!warned) {
           warned = true

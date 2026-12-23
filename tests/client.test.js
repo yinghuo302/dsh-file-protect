@@ -10,7 +10,11 @@ test('client bundle and manifest declare the same module identity', async () => 
   assert.ok(source.includes(`id: '${manifest.name}'`))
   assert.equal(manifest.exports['./client'], './client.js')
   assert.equal(manifest.dsh.bundle.patch, './cordis.patch.yml')
-  for (const field of ['writableRoots', 'workspaceRoots', 'hiddenPaths', 'protectSensitiveNames', 'maskSecrets']) {
+  assert.ok(source.includes("name: 'sidebar.footer.action', id: 'writable-workspace-folders'"))
+  assert.ok(source.includes("'aria-modal': true"))
+  assert.ok(source.includes('row?.retainedBy?.mainView > 0'))
+  assert.ok(source.includes('pickerEpoch.current'))
+  for (const field of ['writableRoots', 'workspaceRoots', 'hiddenPaths', 'protectSensitiveNames', 'maskSecrets', 'windowsShellExperimental']) {
     assert.ok(source.includes(`path: ['${field}']`), `${field} must be saved in the settings form`)
   }
 })

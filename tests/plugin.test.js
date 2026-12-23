@@ -6,6 +6,7 @@ test('plugin config defaults to no roots and registers a disposable Cordis hook'
   assert.ok(Config)
   const defaults = Config({})
   assert.deepEqual(defaults.workspaceRoots.get(), [])
+  assert.equal(defaults.windowsShellExperimental.get(), false)
   assert.deepEqual(defaults.hiddenPaths.get(), [])
   assert.equal(defaults.protectSensitiveNames.get(), true)
   assert.equal(defaults.maskSecrets.get(), true)

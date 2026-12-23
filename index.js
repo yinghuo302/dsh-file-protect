@@ -7,6 +7,7 @@ export const inject = ['sandboxPolicy']
 export const Config = z.object({
   writableRoots: z.array(z.string()).default([]).volatile(),
   workspaceRoots: z.array(z.object({ workspace: z.string(), roots: z.array(z.string()) })).default([]).volatile(),
+  windowsShellExperimental: z.boolean().default(false).volatile(),
   hiddenPaths: z.array(z.string()).default([]).volatile(),
   protectSensitiveNames: z.boolean().default(true).volatile(),
   maskSecrets: z.boolean().default(true).volatile(),
@@ -42,7 +43,7 @@ export function apply(ctx, config) {
       return wrapFilesystem(original, configured, () => reader.get('sandboxPolicy', false)?.resolve())
     }
     if (service === 'sandbox' && typeof original?.confine === 'function') {
-      return wrapSandbox(original, configured, warn)
+      return wrapSandbox(original, configured, warn, () => active && readField('windowsShellExperimental', false) === true)
     }
     return original
   })
