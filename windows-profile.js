@@ -1,6 +1,15 @@
 // Adapted from dsh-plugin-multi-root-workspace, Copyright (c) 2026 Cherry Chen, MIT.
+import { createHash } from 'node:crypto'
 import { win32 } from 'node:path'
 import { fileURLToPath } from 'node:url'
+
+// Match upstream's stable capability identity for the entire root set.
+export function workspaceScopeSid(roots) {
+  const paths = [...new Set(roots.map(root => root.toLowerCase()))].sort()
+  const hash = createHash('sha256').update('dsh-multi-root-workspace\0').update(JSON.stringify(paths)).digest()
+  const words = [0, 4, 8, 12].map(offset => (hash.readUInt32LE(offset) % (2 ** 30 - 1)) + 1)
+  return `S-1-4-${words.join('-')}-2`
+}
 
 export function parseWindowsProfile(args, additional = false) {
   const fields = new Map()

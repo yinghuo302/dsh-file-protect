@@ -90,6 +90,27 @@ test('macOS Seatbelt grant preserves profile and quotes paths', () => {
   assert.equal(grantSeatbeltDirectories({ argv: ['unknown', '-p', profile, '--', ...command] }, command, ['/some/dir'], 'darwin'), undefined)
 })
 
+test('Windows shell widening honors enablement and rejects unknown profiles', async () => {
+  const command = ['powershell.exe', '-Command', 'Write-Output test']
+  const policy = { mode: 'workspace-write', workspaceRoot: 'C:\\workspace' }
+  const argv = [process.execPath, 'C:\\dsh\\node_modules\\@deepseek-ai\\dsh-sandbox-windows-acl\\lib\\runner.js', '--workspace', 'C:\\workspace', '--temp', 'C:\\temp', '--mode', 'workspace-write', '--', ...command]
+  const inner = { confine: () => ({ argv, enforcement: 'partial' }) }
+  const options = { platform: 'win32', realpath: path => path, stat: () => ({ isDirectory: () => true }) }
+  const roots = () => ['C:\\shared', 'D:\\extra']
+  const disabled = wrapSandbox(inner, roots, () => {}, () => false, options)
+  assert.deepEqual(disabled.confine(command, policy).argv, argv)
+  const enabled = wrapSandbox(inner, roots, () => {}, () => true, options)
+  const result = enabled.confine(command, policy)
+  assert.equal(typeof result.then, 'undefined', 'synchronous providers stay synchronous')
+  assert.ok(result.argv.includes('--additional-root'))
+  assert.deepEqual(result.argv.slice(-command.length), command)
+  const unknown = wrapSandbox({ confine: () => ({ argv: ['unexpected', '--', ...command] }) }, roots, () => {}, () => true, options)
+  assert.throws(() => unknown.confine(command, policy), { code: 'SANDBOX_UNAVAILABLE' })
+  assert.equal(unknown.confine(command, { ...policy, mode: 'read-only' }).argv[0], 'unexpected')
+  const asyncProvider = wrapSandbox({ async confine() { return { argv } } }, roots, () => {}, () => true, options)
+  assert.ok((await asyncProvider.confine(command, policy)).argv.includes('--additional-root'))
+})
+
 test('sandbox wrapper preserves read-only policy and reports unsupported runners', async () => {
   const command = ['bash']
   const result = { argv: ['unknown', '--', ...command] }

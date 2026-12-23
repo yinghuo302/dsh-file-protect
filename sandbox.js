@@ -121,22 +121,40 @@ export function grantSeatbeltDirectories(confined, original, roots, platform = p
   return { ...confined, argv: next }
 }
 
-export function wrapSandbox(inner, getDirectories, warn = () => {}, windowsEnabled = () => false) {
+export function wrapSandbox(inner, getDirectories, warn = () => {}, windowsEnabled = () => false, pathOptions = {}) {
   let warned = false
+  const platform = pathOptions.platform ?? process.platform
   return new Proxy(inner, {
     get(target, key) {
-      if (key === 'confine') return async (argv, policy, signal) => {
-        const confined = await target.confine(argv, policy, signal)
-        if (policy.mode !== 'workspace-write') return confined
-        const roots = resolveDirectories(getDirectories(policy))
-        if (!roots.length) return confined
-        const widened = grantLinuxDirectories(confined, argv, roots) ?? grantSeatbeltDirectories(confined, argv, roots) ?? (windowsEnabled() ? grantWindowsDirectories(confined, argv, roots, policy) : undefined)
-        if (widened) return widened
-        if (!warned) {
-          warned = true
-          warn('writable-directories: this sandbox runner cannot grant extra directories; shell access is unchanged')
+      if (key === 'confine') return (argv, policy, signal) => {
+        const widen = confined => {
+          if (policy.mode !== 'workspace-write') return confined
+          const configuredRoots = getDirectories(policy)
+          const roots = resolveDirectories(configuredRoots, pathOptions)
+          if (!roots.length) {
+            if (platform === 'win32' && windowsEnabled() && Array.isArray(configuredRoots) && configuredRoots.length && !warned) {
+              warned = true
+              warn('writable-directories: no configured extra directory is a valid existing physical directory')
+            }
+            return confined
+          }
+          const windows = platform === 'win32' && windowsEnabled()
+          const widened = grantLinuxDirectories(confined, argv, roots, platform) ?? grantSeatbeltDirectories(confined, argv, roots, platform) ?? (windows ? grantWindowsDirectories(confined, argv, roots, policy, platform) : undefined)
+          if (widened) return widened
+          if (windows) {
+            const error = new Error('writable-directories: unsupported Windows sandbox runner or profile; refusing to start without the configured extra directories')
+            error.name = 'SandboxUnavailableError'
+            error.code = 'SANDBOX_UNAVAILABLE'
+            throw error
+          }
+          if (!warned) {
+            warned = true
+            warn('writable-directories: this sandbox runner cannot grant extra directories; shell access is unchanged')
+          }
+          return confined
         }
-        return confined
+        const result = target.confine(argv, policy, signal)
+        return result && typeof result.then === 'function' ? Promise.resolve(result).then(widen) : widen(result)
       }
       const value = Reflect.get(target, key, target)
       return typeof value === 'function' && key !== 'constructor' ? value.bind(target) : value
