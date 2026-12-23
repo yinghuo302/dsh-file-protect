@@ -90,6 +90,7 @@ test('contextual masking protects bearer tokens, assignments and connection URLs
   assert.ok(!maskCredentialText(`Authorization: Bearer ${value}`).includes(value))
   assert.ok(!maskCredentialText(`API_KEY="${value}"`).includes(value))
   assert.ok(!maskCredentialText(`{"api_key":"${value}"}`).includes(value))
+  assert.ok(!maskCredentialText('api_key=exampleActualCredential123456').includes('exampleActualCredential123456'))
   assert.ok(!maskCredentialText(`https://user:${value}@example.invalid/db`).includes(value))
   assert.equal(maskCredentialText('const api_key = process.env.API_KEY'), 'const api_key = process.env.API_KEY')
   assert.equal(maskCredentialText('token = "example-placeholder"'), 'token = "example-placeholder"')
