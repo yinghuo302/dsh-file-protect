@@ -78,10 +78,11 @@ test('real Loader exposes the disabled original entry to configEditor', { skip: 
 test('sandbox replacement rejects unknown, active and customized original providers', () => {
   const editor = rows => ({ entries: () => rows })
   assert.doesNotThrow(() => validateOriginalSandbox(editor([original()])))
+  assert.doesNotThrow(() => validateOriginalSandbox(editor([{ ...original(), options: { ...original().options, config: { runnerCommand: [], runnerFailureSignatures: [], probeTimeoutMs: 5000 } } }])))
   assert.doesNotThrow(() => validateReplacementConfig({ runnerCommand: [], runnerFailureSignatures: [], probeTimeoutMs: 5000 }))
   assert.throws(() => validateReplacementConfig({ runnerCommand: ['custom'], runnerFailureSignatures: ['error'], probeTimeoutMs: 5000 }), /default runner/)
   assert.throws(() => validateReplacementConfig({ runnerCommand: [], runnerFailureSignatures: [], probeTimeoutMs: 1 }), /default runner/)
-  for (const rows of [[], [original(), original()], [{ ...original(), disabled: false }], [{ ...original(), options: { id: 'sandbox', name: 'third-party' } }], [{ ...original(), options: { ...original().options, config: { runnerCommand: ['custom'] } } }]]) {
+  for (const rows of [[], [original(), original()], [{ ...original(), disabled: false }], [{ ...original(), options: { id: 'sandbox', name: 'third-party' } }], [{ ...original(), options: { ...original().options, config: { runnerCommand: ['custom'] } } }], [{ ...original(), options: { ...original().options, config: { probeTimeoutMs: { __jsExpr: '5000' } } } }], [{ ...original(), options: { ...original().options, config: { unknown: true } } }]]) {
     assert.throws(() => validateOriginalSandbox(editor(rows)), /writable-directories/)
   }
 })

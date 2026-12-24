@@ -9,7 +9,12 @@ export function validateOriginalSandbox(editor) {
     throw new Error('writable-directories: original sandbox entry is missing, active, ambiguous, or not the supported local provider')
   }
   const config = rows[0].options.config
-  if (config != null && (typeof config !== 'object' || Array.isArray(config) || Object.keys(config).length)) {
+  const isDefaultField = (key, value) => {
+    if (key === 'runnerCommand' || key === 'runnerFailureSignatures') return Array.isArray(value) && value.length === 0
+    if (key === 'probeTimeoutMs') return value === 5000
+    return false
+  }
+  if (config != null && (typeof config !== 'object' || Array.isArray(config) || !Object.entries(config).every(([key, value]) => isDefaultField(key, value)))) {
     throw new Error('writable-directories: original sandbox has custom configuration; disable this bundle to restore the original provider')
   }
 }
