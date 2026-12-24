@@ -4,13 +4,19 @@ import { posix, win32 } from 'node:path'
 import { grantWindowsDirectories } from './windows-profile.js'
 
 /** Scope grants to the exact session workspace, never to a parent or child workspace. */
-export function selectWritableRoots(globalRoots, entries, workspaceRoot, platform = process.platform) {
+export function selectWritableRoots(globalRoots, entries, workspaceRoot, platform = process.platform, options = {}) {
   const result = Array.isArray(globalRoots) ? [...globalRoots] : []
   const paths = platform === 'win32' ? win32 : posix
   const normalize = value => {
     if (typeof value !== 'string' || !paths.isAbsolute(value) || /[\x00-\x1f\x7f]/.test(value)) return undefined
-    const normalized = paths.resolve(value)
-    return platform === 'win32' ? normalized.toLowerCase() : normalized
+    let normalized = paths.resolve(value)
+    if (platform === 'win32') {
+      if (!/^[a-z]:[\\/]/i.test(normalized)) return undefined
+      try { normalized = paths.resolve((options.realpath ?? realpathSync.native)(normalized)) } catch { return undefined }
+      if (!/^[a-z]:[\\/]/i.test(normalized)) return undefined
+      return normalized.toLowerCase()
+    }
+    return normalized
   }
   const workspace = normalize(workspaceRoot)
   if (!workspace || !Array.isArray(entries)) return result
@@ -143,6 +149,13 @@ export function grantSeatbeltDirectories(confined, original, roots, platform = p
   return { ...confined, argv: next }
 }
 
+function windowsUnavailable(message) {
+  const error = new Error(message)
+  error.name = 'SandboxUnavailableError'
+  error.code = 'SANDBOX_UNAVAILABLE'
+  return error
+}
+
 export function wrapSandbox(inner, getDirectories, warn = () => {}, windowsEnabled = () => false, pathOptions = {}) {
   let warned = false
   const platform = pathOptions.platform ?? process.platform
@@ -151,8 +164,19 @@ export function wrapSandbox(inner, getDirectories, warn = () => {}, windowsEnabl
       if (key === 'confine') return (argv, policy, signal) => {
         const initial = policy.mode === 'workspace-write' ? getDirectories(policy) : []
         const initialRoots = Array.isArray(initial) ? [...initial] : []
-        const initialPhysical = resolveDirectories(initialRoots, pathOptions)
         const enabledAtStart = policy.mode === 'workspace-write' && platform === 'win32' && windowsEnabled()
+        if (enabledAtStart) {
+          if (initialRoots.some(root => typeof root === 'string' && /^[\\/]{2}/.test(root)) || typeof policy.workspaceRoot !== 'string' || !/^[a-z]:[\\/]/i.test(policy.workspaceRoot)) {
+            throw windowsUnavailable('writable-directories: Windows shell does not support UNC or device paths as writable roots or workspace')
+          }
+          let physicalWorkspace
+          try { physicalWorkspace = (pathOptions.realpath ?? realpathSync.native)(policy.workspaceRoot) }
+          catch { throw windowsUnavailable('writable-directories: Windows workspace cannot be resolved to a physical directory') }
+          if (typeof physicalWorkspace !== 'string' || !/^[a-z]:[\\/]/i.test(physicalWorkspace)) {
+            throw windowsUnavailable('writable-directories: Windows shell does not support UNC or device paths as writable roots or workspace')
+          }
+        }
+        const initialPhysical = resolveDirectories(initialRoots, pathOptions)
         const widen = confined => {
           if (policy.mode !== 'workspace-write') return confined
           const current = getDirectories(policy)
@@ -168,7 +192,10 @@ export function wrapSandbox(inner, getDirectories, warn = () => {}, windowsEnabl
             return confined
           }
           const windows = enabledAtStart && windowsEnabled()
-          const widened = grantLinuxDirectories(confined, argv, roots, platform) ?? grantSeatbeltDirectories(confined, argv, roots, platform) ?? (windows ? grantWindowsDirectories(confined, argv, roots, policy, platform) : undefined)
+          if (windows && roots.some(root => !/^[a-z]:[\\/]/i.test(root))) {
+            throw windowsUnavailable('writable-directories: Windows shell does not support UNC or device paths as writable roots')
+          }
+          const widened = grantLinuxDirectories(confined, argv, roots, platform) ?? grantSeatbeltDirectories(confined, argv, roots, platform) ?? (windows ? grantWindowsDirectories(confined, argv, roots, policy, platform, pathOptions) : undefined)
           if (widened) return widened
           if (windows) {
             const error = new Error('writable-directories: unsupported Windows sandbox runner or profile; refusing to start without the configured extra directories')

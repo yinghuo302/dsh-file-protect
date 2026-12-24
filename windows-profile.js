@@ -1,5 +1,6 @@
 // Adapted from dsh-plugin-multi-root-workspace, Copyright (c) 2026 Cherry Chen, MIT.
 import { createHash } from 'node:crypto'
+import { realpathSync } from 'node:fs'
 import { win32 } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -29,7 +30,7 @@ export function parseWindowsProfile(args, additional = false) {
   return { workspace, temp, mode, writeSid, tempWriteSid, upstreamRunner: fields.get('--upstream-runner'), roots }
 }
 
-export function grantWindowsDirectories(confined, original, roots, policy, platform = process.platform) {
+export function grantWindowsDirectories(confined, original, roots, policy, platform = process.platform, options = {}) {
   if (platform !== 'win32' || !roots.length || !Array.isArray(confined?.argv)) return undefined
   const argv = confined.argv
   const boundary = argv.length - original.length - 1
@@ -40,6 +41,8 @@ export function grantWindowsDirectories(confined, original, roots, policy, platf
   try { profile = parseWindowsProfile(argv.slice(2, boundary)) } catch { return undefined }
   const local = path => /^[a-z]:[\\/]/i.test(path) && !/[\x00-\x1f\x7f]/.test(path)
   if (![profile.workspace, profile.temp, ...roots].every(local)) return undefined
-  if (win32.resolve(profile.workspace).toLowerCase() !== win32.resolve(policy.workspaceRoot).toLowerCase()) return undefined
+  let physicalWorkspace
+  try { physicalWorkspace = (options.realpath ?? realpathSync.native)(policy.workspaceRoot) } catch { return undefined }
+  if (win32.resolve(profile.workspace).toLowerCase() !== win32.resolve(physicalWorkspace).toLowerCase()) return undefined
   return { ...confined, argv: [argv[0], fileURLToPath(new URL('./windows-entry.js', import.meta.url)), '--upstream-runner', argv[1], ...argv.slice(2, boundary), ...roots.flatMap(root => ['--additional-root', root]), ...argv.slice(boundary)] }
 }

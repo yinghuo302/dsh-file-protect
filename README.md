@@ -4,7 +4,7 @@
 
 ## 安装
 
-插件自身是已提交的 JavaScript，不需要构建。可以在 DSH 插件管理器输入 `github:yinghuo302/dsh-file-protect`，或用 `dsh plugin --profile web add github:yinghuo302/dsh-file-protect` 安装 GitHub 默认分支；指定测试分支时使用 `github:yinghuo302/dsh-file-protect#feat/workspace-writable-roots`。安装后若设置页未更新，请重启 DSH 并刷新页面。安装失败应查看具体错误，不能仅凭通用的构建提示判断原因。
+插件自身是已提交的 JavaScript，不需要构建；它使用 DSH 0.2.0-rc.2 自带的 sandbox provider，清单中的 optional peer 只避免包管理器重复安装宿主依赖，并不表示可以缺少沙箱。可以在 DSH 插件管理器输入 `github:yinghuo302/dsh-file-protect`，或用 `dsh plugin --profile web add github:yinghuo302/dsh-file-protect` 安装 GitHub 默认分支；指定测试分支时使用 `github:yinghuo302/dsh-file-protect#feat/workspace-writable-roots`。安装后若设置页未更新，请重启 DSH 并刷新页面。安装失败应查看具体错误，不能仅凭通用的构建提示判断原因。
 
 ## 使用
 
@@ -15,7 +15,7 @@
 - 只在 `workspace-write` 生效，`read-only` 不会因此获得写权限。
 - **Linux**：文件工具 `write`、`edit` 和 bwrap / Landlock 受限 shell 支持额外目录。已在 Linux 的运行中 DSH 测试文件工具及 shell。
 - **macOS**：文件工具与 Seatbelt 受限 shell 的授权逻辑已实现，但尚未在 macOS 上实测。
-- **Windows（实验性，默认关闭）**：在设置中开启“Windows Shell 多目录（实验性）”后，才尝试适配 DSH 0.2.0-rc.2 的 Windows ACL 多根 runner。尚未在 Windows 实机验证，不能保证 Shell 写入和隔离生效。拒绝 UNC 和设备路径，但不能可靠识别映射网络盘，请勿配置网络盘；未知 runner 会报错并拒绝启动。沿用原项目的固定目录集合 SID 和持久 ACL；目录移动后旧位置的对象可能保留授权，重建同一路径并再次使用相同目录集合时，旧对象可能仍可写。ACL 修改还可能留下拒绝删除规则或其他权限变化，路径替换存在竞态。务必先在可恢复的测试目录验证，避免用于敏感或重要目录。
+- **Windows（实验性，默认关闭）**：在设置中开启“Windows Shell 多目录（实验性）”后，才尝试适配 DSH 0.2.0-rc.2 的 Windows ACL 多根 runner。尚未在 Windows 实机验证，不能保证 Shell 写入和隔离生效。Shell 多目录不支持 UNC 工作区、UNC 或设备附加路径，文件工具对网络路径的行为也未经验证；不能可靠识别映射网络盘，请勿配置网络盘。未知 runner 会报错并拒绝启动。沿用原项目的固定目录集合 SID 和持久 ACL；目录移动后旧位置的对象可能保留授权，重建同一路径并再次使用相同目录集合时，旧对象可能仍可写。ACL 修改还可能留下拒绝删除规则或其他权限变化，路径替换存在竞态。务必先在可恢复的测试目录验证，避免用于敏感或重要目录。
 - Shell 沙箱参考原项目替换内置 `sandbox` provider；通过 `ctx.sandbox` 和 `ctx.get('sandbox')` 读取同一新 provider 均适用目录设置。替换前缓存的旧 provider、已启动进程、独立隔离作用域的其他 provider 和直接启动进程不受保证。与其他替换 sandbox 的插件同时启用未经验证。
 - 替换仅支持 DSH 0.2.0-rc.2 默认 `@deepseek-ai/dsh-sandbox-local`，且依赖 profile 的 `configEditor`。若旧 `sandbox` 有自定义配置、被重新启用、缺失或不是该 provider，会拒绝启动替代 provider 而不是静默改变原有隔离；在这种情况下 Shell 可能不可用。禁用或卸载整个 bundle 后应检查内置 provider 已恢复。
 - 文件工具仍通过版本敏感的 Cordis `internal/get` 包装；`ctx.get('fs')`、启用前缓存的旧服务或其他不经过代理的访问路径不保证获得额外目录授权。该插件针对 DSH 0.2.0-rc.2。
@@ -50,4 +50,4 @@ node --test tests/windows-native.test.js
 Remove-Item Env:DSH_WINDOWS_ACL_E2E
 ```
 
-该验收会用 DSH 0.2.0-rc.2 的真实 ACL runner 验证主目录和附加目录可写、其他目录和只读模式拒写。它区分命令实际运行后被拒绝与 runner 未启动；测试失败不应被视为成功拒写。**未启用或不在 Windows 时测试会被跳过且命令可能返回 0，必须检查输出中该测试确实通过而不是 SKIP。**超时或进程异常时会保留测试目录，进程和 ACL 的清理无法保证；应检查或销毁测试机，不要扩大清理范围。尚未在 Windows 运行该测试，无法保证权限修改或清理行为。
+该验收会用 DSH 0.2.0-rc.2 的真实 ACL runner 验证主目录和附加目录可写、其他目录和只读模式拒写，还检查 junction 工作区、同一会话的临时目录复用及不同会话的临时目录写入隔离。它区分命令实际运行后被拒绝与 runner 未启动；测试失败不应被视为成功拒写。**未启用或不在 Windows 时测试会被跳过且命令可能返回 0，必须检查输出中该测试确实通过而不是 SKIP。**超时或进程异常时会保留测试目录，进程和 ACL 的清理无法保证；应检查或销毁测试机，不要扩大清理范围。尚未在 Windows 运行该测试，无法保证权限修改或清理行为。

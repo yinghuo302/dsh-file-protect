@@ -5,20 +5,38 @@ import { join, win32 } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { parseWindowsProfile, workspaceScopeSid } from './windows-profile.js'
 
+function containsPath(parent, child) {
+  const suffix = win32.relative(parent, child)
+  return suffix === '' || (suffix !== '..' && !suffix.startsWith(`..${win32.sep}`) && !win32.isAbsolute(suffix))
+}
+
 export async function runProfile(profile, command, api, ops) {
   const roots = [...new Set([profile.workspace, ...profile.roots])]
   ops.verify(roots, profile.temp)
   if (profile.writeSid !== undefined && (profile.writeSid !== api.workspaceWriteSid(profile.workspace) || profile.tempWriteSid !== api.tempWriteSid(profile.temp))) throw new Error('upstream capability SIDs do not match their paths')
-  for (const root of roots) api.assertTempRootOutsideWorkspace(root, profile.temp)
-  const temp = ops.makeTemp(profile.temp)
-  let sandbox, initialized = false
+  const physicalTemp = ops.realpathTemp(profile.temp)
+  for (const root of roots) {
+    api.assertTempRootOutsideWorkspace(root, physicalTemp)
+    if (containsPath(physicalTemp, root)) throw new Error('private temp directory must be disjoint from writable roots')
+  }
+  const seamManaged = profile.writeSid !== undefined
+  const writeSid = workspaceScopeSid(roots)
+  let sandbox, grant, temp, initialized = false
   try {
+    if (seamManaged) {
+      temp = profile.temp
+      grant = api.AclWriteGrant.create(writeSid)
+      for (const root of roots) grant.add(root, true)
+    } else {
+      temp = ops.makeTemp(profile.temp)
+    }
     sandbox = new api.AclSandbox({
       writableDirs: roots,
       tempDir: temp,
-      writeSid: workspaceScopeSid(roots),
-      tempWriteSid: api.tempWriteSid(temp),
+      writeSid,
+      tempWriteSid: seamManaged ? profile.tempWriteSid : api.tempWriteSid(temp),
       mode: 'workspace-write',
+      ...(seamManaged ? { manageDacls: false } : {}),
     })
     await sandbox.init()
     initialized = true
@@ -37,7 +55,8 @@ export async function runProfile(profile, command, api, ops) {
   } finally {
     // Upstream keeps workspace ACEs standing and reports cleanup errors without masking the child result.
     try { if (initialized) sandbox.dispose() } catch (error) { ops.reportCleanup(error) }
-    try { ops.removeTemp(temp) } catch (error) { ops.reportCleanup(error) }
+    try { grant?.dispose() } catch (error) { ops.reportCleanup(error) }
+    try { if (!seamManaged && temp !== undefined) ops.removeTemp(temp) } catch (error) { ops.reportCleanup(error) }
   }
 }
 
@@ -57,6 +76,7 @@ export async function main() {
       }
       if (!statSync(temp).isDirectory()) throw new Error('invalid temp directory')
     },
+    realpathTemp: path => realpathSync.native(path),
     makeTemp: root => mkdtempSync(join(root, 'dsh-multi-root-')),
     removeTemp: temp => rmSync(temp, { recursive: true, force: true }),
     setTemp(temp) { process.env.TMP = temp; process.env.TEMP = temp },

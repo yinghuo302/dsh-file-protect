@@ -21,9 +21,23 @@ test('workspace grants are combined only for an exact workspace identity', () =>
   assert.deepEqual(selectWritableRoots(['/global'], entries, '/project/a/'), ['/global', '/extra/a', '/extra/shared'])
   assert.deepEqual(selectWritableRoots(['/global'], entries, '/project/b'), ['/global', '/extra/b'])
   for (const workspace of ['/project', '/project/a/sub', undefined, 'relative']) assert.deepEqual(selectWritableRoots(['/global'], entries, workspace), ['/global'])
-  assert.deepEqual(selectWritableRoots([], [{ workspace: 'C:\\Code\\One', roots: ['C:\\Extra'] }], 'c:/code/one', 'win32'), ['C:\\Extra'])
+  assert.deepEqual(selectWritableRoots([], [{ workspace: 'C:\\Code\\One', roots: ['C:\\Extra'] }], 'c:/code/one', 'win32', { realpath: path => path }), ['C:\\Extra'])
   assert.deepEqual(selectWritableRoots(['/global'], [{ workspace: '/project/a/../b', roots: ['/extra/a'] }, { workspace: '/project/b', roots: ['/extra/b'] }], '/project/b'), ['/global'])
   assert.deepEqual(selectWritableRoots([], [{ workspace: '/', roots: ['/extra'] }], '/'), ['/extra'])
+})
+
+test('Windows workspace scopes match physical junction identity and reject ambiguity', () => {
+  const entries = [{ workspace: 'C:\\work', roots: ['D:\\extra'] }]
+  const options = { realpath: path => {
+    if (['c:\\work', 'c:\\junction'].includes(path.toLowerCase())) return 'C:\\work'
+    throw new Error('unavailable')
+  } }
+  assert.deepEqual(selectWritableRoots([], entries, 'C:\\junction', 'win32', options), ['D:\\extra'])
+  assert.deepEqual(selectWritableRoots(['C:\\global'], entries, 'C:\\missing', 'win32', options), ['C:\\global'])
+  assert.deepEqual(selectWritableRoots([], [...entries, { workspace: 'C:\\junction', roots: ['D:\\other'] }], 'C:\\work', 'win32', options), [])
+  let lookedUp = false
+  assert.deepEqual(selectWritableRoots([], entries, '\\\\server\\share\\work', 'win32', { realpath: () => { lookedUp = true; throw new Error('network') } }), [])
+  assert.equal(lookedUp, false, 'reject a UNC workspace before attempting network resolution')
 })
 
 test('workspace-scoped shell grants use the current policy', async () => {
@@ -140,6 +154,21 @@ test('Windows shell widening honors enablement and rejects unknown profiles', as
   assert.equal(unknown.confine(command, { ...policy, mode: 'read-only' }).argv[0], 'unexpected')
   const asyncProvider = wrapSandbox({ async confine() { return { argv } } }, roots, () => {}, () => true, options)
   assert.ok((await asyncProvider.confine(command, policy)).argv.includes('--additional-root'))
+  let called = false
+  const unreachable = { ...options, realpath: path => { if (path.startsWith('\\\\')) throw new Error('network unavailable'); return path } }
+  const unc = wrapSandbox({ confine: () => { called = true; return { argv } } }, () => ['D:\\extra', '\\\\server\\share\\data'], () => {}, () => true, unreachable)
+  assert.throws(() => unc.confine(command, policy), { code: 'SANDBOX_UNAVAILABLE', message: /UNC/ })
+  assert.equal(called, false, 'reject UNC before the upstream provider mutates any ACL')
+  const uncWorkspace = wrapSandbox({ confine: () => { called = true; return { argv } } }, roots, () => {}, () => true, options)
+  assert.throws(() => uncWorkspace.confine(command, { ...policy, workspaceRoot: '\\\\server\\share\\work' }), { code: 'SANDBOX_UNAVAILABLE', message: /workspace/ })
+  const networkAlias = wrapSandbox({ confine: () => { called = true; return { argv } } }, roots, () => {}, () => true, { ...options, realpath: path => path === 'C:\\network-link' ? '\\\\server\\share\\work' : path })
+  assert.throws(() => networkAlias.confine(command, { ...policy, workspaceRoot: 'C:\\network-link' }), { code: 'SANDBOX_UNAVAILABLE', message: /workspace/ })
+  assert.equal(called, false, 'reject network workspace before the upstream provider mutates any ACL')
+  const noRoots = wrapSandbox({ confine: () => { called = true; return { argv } } }, () => [], () => {}, () => true, options)
+  assert.throws(() => noRoots.confine(command, { ...policy, workspaceRoot: '\\\\server\\share\\work' }), { code: 'SANDBOX_UNAVAILABLE', message: /workspace/ })
+  assert.equal(called, false, 'reject unsupported workspace even without selected extra roots')
+  assert.deepEqual(noRoots.confine(command, policy).argv, argv)
+  assert.equal(called, true, 'valid single-root workspaces still use the upstream sandbox')
 })
 
 test('sandbox wrapper preserves read-only policy and reports unsupported runners', async () => {
