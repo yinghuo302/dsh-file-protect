@@ -63,7 +63,10 @@ export function wrapFilesystem(inner, getDirectories, fallbackPolicy, pathOption
         const roots = resolveDirectories(getDirectories(policy), pathOptions)
         if (roots.length) {
           const target = await inner.resolve(args[0].displayPath)
-          const match = roots.find(root => containsDirectory(root, String(target.targetKey), pathOptions.platform))
+          const current = resolveDirectories(getDirectories(policy), pathOptions)
+          const key = root => (pathOptions.platform ?? process.platform) === 'win32' ? root.toLowerCase() : root
+          const allowed = new Set(current.map(key))
+          const match = roots.find(root => allowed.has(key(root)) && containsDirectory(root, String(target.targetKey), pathOptions.platform))
           if (match) {
             args[0] = target
             const { additionalWritableRoots: _callerRoots, ...base } = policy
@@ -86,6 +89,23 @@ export function wrapFilesystem(inner, getDirectories, fallbackPolicy, pathOption
   })
 }
 
+function linuxProfileOptions(head, dialect) {
+  const arity = dialect === 'bwrap'
+    ? { '--ro-bind': 2, '--bind': 2, '--dev': 1, '--proc': 1, '--tmpfs': 1, '--unshare-pid': 0, '--die-with-parent': 0 }
+    : { '--ro': 1, '--rw': 1 }
+  const flags = new Set()
+  for (let index = 1; index < head.length;) {
+    const flag = head[index++]
+    if (!Object.hasOwn(arity, flag)) return undefined
+    flags.add(flag)
+    for (let offset = 0; offset < arity[flag]; offset++) {
+      if (typeof head[index] !== 'string' || !posix.isAbsolute(head[index])) return undefined
+      index++
+    }
+  }
+  return flags
+}
+
 /** Add grants only to a recognised Linux runner, before the command separator. */
 export function grantLinuxDirectories(confined, original, roots, platform = process.platform) {
   if (platform !== 'linux' || !roots.length) return undefined
@@ -95,9 +115,11 @@ export function grantLinuxDirectories(confined, original, roots, platform = proc
   if (original.some((part, index) => argv[boundary + 1 + index] !== part)) return undefined
   const head = argv.slice(0, boundary)
   let grants
-  if (head.includes('--ro-bind') && head.includes('--unshare-pid')) {
+  const dialect = posix.basename(head[0])
+  const flags = dialect === 'bwrap' || dialect === 'landlock-run' ? linuxProfileOptions(head, dialect) : undefined
+  if (dialect === 'bwrap' && flags?.has('--unshare-pid') && head[1] === '--ro-bind' && head[2] === '/' && head[3] === '/') {
     grants = roots.flatMap(root => ['--bind', root, root])
-  } else if (head.includes('--ro') && head.includes('--rw')) {
+  } else if (dialect === 'landlock-run' && flags?.has('--rw') && head[1] === '--ro' && head[2] === '/') {
     grants = roots.flatMap(root => ['--rw', root])
   } else {
     return undefined
@@ -127,18 +149,25 @@ export function wrapSandbox(inner, getDirectories, warn = () => {}, windowsEnabl
   return new Proxy(inner, {
     get(target, key) {
       if (key === 'confine') return (argv, policy, signal) => {
+        const initial = policy.mode === 'workspace-write' ? getDirectories(policy) : []
+        const initialRoots = Array.isArray(initial) ? [...initial] : []
+        const initialPhysical = resolveDirectories(initialRoots, pathOptions)
+        const enabledAtStart = policy.mode === 'workspace-write' && platform === 'win32' && windowsEnabled()
         const widen = confined => {
           if (policy.mode !== 'workspace-write') return confined
-          const configuredRoots = getDirectories(policy)
-          const roots = resolveDirectories(configuredRoots, pathOptions)
+          const current = getDirectories(policy)
+          const configuredRoots = Array.isArray(current) ? initialRoots.filter(root => current.includes(root)) : []
+          const key = path => platform === 'win32' ? path.toLowerCase() : path
+          const initialKeys = new Set(initialPhysical.map(key))
+          const roots = resolveDirectories(configuredRoots, pathOptions).filter(path => initialKeys.has(key(path)))
           if (!roots.length) {
-            if (platform === 'win32' && windowsEnabled() && Array.isArray(configuredRoots) && configuredRoots.length && !warned) {
+            if (enabledAtStart && windowsEnabled() && configuredRoots.length && !warned) {
               warned = true
               warn('writable-directories: no configured extra directory is a valid existing physical directory')
             }
             return confined
           }
-          const windows = platform === 'win32' && windowsEnabled()
+          const windows = enabledAtStart && windowsEnabled()
           const widened = grantLinuxDirectories(confined, argv, roots, platform) ?? grantSeatbeltDirectories(confined, argv, roots, platform) ?? (windows ? grantWindowsDirectories(confined, argv, roots, policy, platform) : undefined)
           if (widened) return widened
           if (windows) {

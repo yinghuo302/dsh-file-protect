@@ -16,7 +16,9 @@
 - **Linux**：文件工具 `write`、`edit` 和 bwrap / Landlock 受限 shell 支持额外目录。已在 Linux 的运行中 DSH 测试文件工具及 shell。
 - **macOS**：文件工具与 Seatbelt 受限 shell 的授权逻辑已实现，但尚未在 macOS 上实测。
 - **Windows（实验性，默认关闭）**：在设置中开启“Windows Shell 多目录（实验性）”后，才尝试适配 DSH 0.2.0-rc.2 的 Windows ACL 多根 runner。尚未在 Windows 实机验证，不能保证 Shell 写入和隔离生效。拒绝 UNC 和设备路径，但不能可靠识别映射网络盘，请勿配置网络盘；未知 runner 会报错并拒绝启动。沿用原项目的固定目录集合 SID 和持久 ACL；目录移动后旧位置的对象可能保留授权，重建同一路径并再次使用相同目录集合时，旧对象可能仍可写。ACL 修改还可能留下拒绝删除规则或其他权限变化，路径替换存在竞态。务必先在可恢复的测试目录验证，避免用于敏感或重要目录。
-- 通过 Cordis 内部 `internal/get` 包装服务，对 DSH 版本敏感；通过 `ctx.get('fs')` 取得的服务、启用前缓存的服务或其他不经过代理的访问路径不受影响。该插件目前针对 DSH 0.2.0。
+- Shell 沙箱参考原项目替换内置 `sandbox` provider；通过 `ctx.sandbox` 和 `ctx.get('sandbox')` 读取同一新 provider 均适用目录设置。替换前缓存的旧 provider、已启动进程、独立隔离作用域的其他 provider 和直接启动进程不受保证。与其他替换 sandbox 的插件同时启用未经验证。
+- 替换仅支持 DSH 0.2.0-rc.2 默认 `@deepseek-ai/dsh-sandbox-local`，且依赖 profile 的 `configEditor`。若旧 `sandbox` 有自定义配置、被重新启用、缺失或不是该 provider，会拒绝启动替代 provider 而不是静默改变原有隔离；在这种情况下 Shell 可能不可用。禁用或卸载整个 bundle 后应检查内置 provider 已恢复。
+- 文件工具仍通过版本敏感的 Cordis `internal/get` 包装；`ctx.get('fs')`、启用前缓存的旧服务或其他不经过代理的访问路径不保证获得额外目录授权。该插件针对 DSH 0.2.0-rc.2。
 - 对已启动进程，修改或删除目录不会撤销它已有的权限。目录检查不能消除本机进程并发更换路径造成的所有竞态。
 - 保存的是配置而非逐项探测结果：不存在或不合要求的可写目录会被忽略，插件不会创建目录。
 

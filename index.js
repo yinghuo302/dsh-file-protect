@@ -1,5 +1,5 @@
 import z from '@deepseek-ai/schemastery'
-import { selectWritableRoots, wrapFilesystem, wrapSandbox } from './sandbox.js'
+import { selectWritableRoots, wrapFilesystem } from './sandbox.js'
 import { createSecurityGuard, createSecurityPostHandler } from './security.js'
 
 export const name = 'writable-directories'
@@ -24,6 +24,12 @@ export function apply(ctx, config) {
   const configured = policy => active
     ? selectWritableRoots(readField('writableRoots', []), readField('workspaceRoots', []), policy?.workspaceRoot)
     : []
+  const warn = message => ctx.logger.warn(message)
+  ctx.provide('writableDirectoryScope', {
+    roots: configured,
+    windowsEnabled: () => active && readField('windowsShellExperimental', false) === true,
+    warn,
+  })
   ctx.inject(['tools'], scope => {
     const readSecurity = () => ({
       hiddenPaths: readField('hiddenPaths', []),
@@ -33,7 +39,6 @@ export function apply(ctx, config) {
     scope.tools.guard(createSecurityGuard(readSecurity))
     scope.on('tools/post-execute', createSecurityPostHandler(readSecurity), { prepend: true })
   })
-  const warn = message => ctx.logger.warn(message)
   let interceptions = 0
   ctx.on('internal/get', (reader, service, _error, next) => {
     const original = next()
@@ -41,9 +46,6 @@ export function apply(ctx, config) {
     if (service === 'fs' && typeof original?.writeText === 'function' &&
         typeof original?.editText === 'function' && typeof original?.sandboxMode === 'string') {
       return wrapFilesystem(original, configured, () => reader.get('sandboxPolicy', false)?.resolve())
-    }
-    if (service === 'sandbox' && typeof original?.confine === 'function') {
-      return wrapSandbox(original, configured, warn, () => active && readField('windowsShellExperimental', false) === true)
     }
     return original
   })

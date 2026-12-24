@@ -19,6 +19,7 @@ test('plugin config defaults to no roots and registers a disposable Cordis hook'
     on(name, callback) { assert.equal(name, 'internal/get'); listener = callback },
     effect(callback) { return callback() },
     inject() {},
+    provide() {},
     logger: { warn(message) { warnings.push(message) } },
     get sandboxPolicy() {
       return listener(this, 'sandboxPolicy', undefined, () => ({ resolve: () => ({ mode: 'read-only', workspaceRoot: '/' }) }))
@@ -33,7 +34,7 @@ test('plugin config defaults to no roots and registers a disposable Cordis hook'
 
 test('plugin reports when its internal hook is unavailable', () => {
   const warnings = []
-  apply({ on() {}, inject() {}, effect(callback) { return callback() }, sandboxPolicy: {}, logger: { warn(message) { warnings.push(message) } } }, {})
+  apply({ on() {}, inject() {}, provide() {}, effect(callback) { return callback() }, sandboxPolicy: {}, logger: { warn(message) { warnings.push(message) } } }, {})
   assert.equal(warnings.length, 1)
   assert.match(warnings[0], /unavailable/)
 })

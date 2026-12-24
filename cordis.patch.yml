@@ -1,3 +1,8 @@
+- id: sandbox
+  name: '@deepseek-ai/dsh-sandbox-local'
+  disabled: true
 - insert:
     - id: writable-directories
       name: 'dsh-writable-directories-local'
+    - id: writable-directories-sandbox
+      name: 'dsh-writable-directories-local/sandbox-provider'

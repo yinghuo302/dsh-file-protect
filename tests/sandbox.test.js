@@ -66,6 +66,32 @@ test('filesystem delegates unchanged unless target matches a grant and mode perm
   assert.equal(calls.at(-1)[4], policy)
 })
 
+test('file writes do not retain a grant revoked while resolving the target', async () => {
+  let finish, roots = [root], received
+  const inner = {
+    resolve: path => new Promise(resolve => { finish = () => resolve({ displayPath: path, targetKey: path }) }),
+    writeText: async (...args) => { received = args },
+  }
+  const sandbox = wrapFilesystem(inner, () => roots, () => undefined)
+  const policy = { mode: 'workspace-write', workspaceRoot: '/workspace' }
+  const pending = sandbox.writeText({ displayPath: join(root, 'file') }, 'x', undefined, undefined, policy)
+  roots = []
+  finish()
+  await pending
+  assert.equal(received[4], policy)
+})
+
+test('an unavailable directory cannot gain authority during an in-flight confine', async () => {
+  let finish, available = false
+  const command = ['bash'], root = '/extra-test'
+  const options = { platform: 'linux', realpath: path => { if (!available) throw new Error('missing'); return path }, stat: () => ({ isDirectory: () => true }) }
+  const sandbox = wrapSandbox({ confine: () => new Promise(resolve => { finish = resolve }) }, () => [root], () => {}, () => false, options)
+  const pending = sandbox.confine(command, { mode: 'workspace-write', workspaceRoot: '/workspace' })
+  available = true
+  finish({ argv: ['landlock-run', '--ro', '/', '--rw', '/tmp', '--', ...command] })
+  assert.ok(!(await pending).argv.includes(root))
+})
+
 test('Linux runner grants preserve original command and refuse unknown dialects', () => {
   const command = ['bash', '-c', 'echo --']
   const bwrap = { argv: ['bwrap', '--ro-bind', '/', '/', '--unshare-pid', '--', ...command], enforcement: 'full' }
@@ -75,6 +101,11 @@ test('Linux runner grants preserve original command and refuse unknown dialects'
   assert.deepEqual(grantLinuxDirectories(landlock, command, [root], 'linux').argv,
     ['landlock-run', '--ro', '/', '--rw', '/tmp', '--rw', root, '--', ...command])
   assert.equal(grantLinuxDirectories({ argv: ['unknown', '--', ...command] }, command, [root], 'linux'), undefined)
+  assert.equal(grantLinuxDirectories({ argv: ['unknown', '--ro', '/', '--rw', '/tmp', '--', ...command] }, command, [root], 'linux'), undefined)
+  assert.equal(grantLinuxDirectories({ argv: ['unknown', '--ro-bind', '/', '/', '--unshare-pid', '--', ...command] }, command, [root], 'linux'), undefined)
+  assert.equal(grantLinuxDirectories({ argv: ['bwrap', '--ro-bind', '/', '/', '--unshare-pid', '--', 'inner', '--', ...command] }, command, [root], 'linux'), undefined)
+  assert.equal(grantLinuxDirectories({ argv: ['bwrap', '--ro-bind', '/', '/', '--dev', '--unshare-pid', '--', ...command] }, command, [root], 'linux'), undefined)
+  assert.equal(grantLinuxDirectories({ argv: ['landlock-run', '--ro', '/', '--', 'inner', '--rw', '/tmp', '--', ...command] }, command, [root], 'linux'), undefined)
   assert.equal(grantLinuxDirectories(bwrap, command, [root], 'win32'), undefined)
   assert.equal(grantLinuxDirectories(bwrap, ['other'], [root], 'linux'), undefined)
 })
