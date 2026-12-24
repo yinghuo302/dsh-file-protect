@@ -8,7 +8,8 @@ export const Config = z.object({
   writableRoots: z.array(z.string()).default([]).volatile(),
   workspaceRoots: z.array(z.object({ workspace: z.string(), roots: z.array(z.string()) })).default([]).volatile(),
   windowsShellExperimental: z.boolean().default(false).volatile(),
-  hiddenPaths: z.array(z.string()).default([]).volatile(),
+  // The Host schema supplies path style without relying on the browser OS.
+  hiddenPaths: z.array(z.string()).default([]).volatile().description(`Host path style: ${process.platform === 'win32' ? 'win32' : 'posix'}`),
   protectSensitiveNames: z.boolean().default(true).volatile(),
   maskSecrets: z.boolean().default(true).volatile(),
 })

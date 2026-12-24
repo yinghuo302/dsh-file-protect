@@ -13,6 +13,58 @@ window.__ModuleLoader__.load({
     function icon(name, className) {
       return h('svg', { className, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 1.7, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true }, icons[name])
     }
+    function pathKey(path, style) {
+      const windows = style === 'win32' ? /^(?:[a-z]:[\\/]|[\\/]{2})/i.test(path) : style === 'posix' ? false : /^(?:[a-z]:[\\/]|\\\\)/i.test(path)
+      const text = windows ? path.replaceAll('\\', '/').toLowerCase() : path
+      const prefix = windows && text.startsWith('//') ? '//' : windows ? text.slice(0, 2) + '/' : '/'
+      const rest = prefix === '//' ? text.slice(2) : windows ? text.slice(2) : text
+      const parts = []
+      for (const part of rest.split('/')) {
+        if (!part || part === '.') continue
+        if (part === '..') { if (parts.length > (prefix === '//' ? 2 : 0)) parts.pop() }
+        else parts.push(part)
+      }
+      return prefix + parts.join('/')
+    }
+    function validNonRootPath(path, style) {
+      if (typeof path !== 'string' || /[\x00-\x1f\x7f]/.test(path) || /^(?:\\\\[?.]\\)/.test(path)) return false
+      const qualified = style === 'win32' ? /^[a-z]:[\\/]+[^\\/]/i.test(path) || /^\\\\[^\\/]+[\\/][^\\/]+[\\/]+[^\\/]/.test(path) : style === 'posix' && /^\/+[^/]/.test(path)
+      if (!qualified) return false
+      const normalized = pathKey(path, style)
+      return normalized !== '/' && !/^[a-z]:\/$/i.test(normalized) && !/^\/\/[^/]+\/[^/]+$/.test(normalized)
+    }
+    function matchingDescriptor(scope, snapshot) {
+      try {
+        const namespaces = scope.configForms.describe().getSnapshot().view?.namespaces
+        const matches = Array.isArray(namespaces) ? namespaces.filter(row => row.ns === 'writable-directories') : []
+        if (matches.length !== 1 || matches[0].revision !== snapshot.revision || JSON.stringify(matches[0].value) !== JSON.stringify(snapshot.value)) return undefined
+        return matches[0]
+      } catch { return undefined }
+    }
+    function hostPathStyle(scope, snapshot) {
+      try {
+        const schema = matchingDescriptor(scope, snapshot)?.schema
+        const root = schema?.refs?.[schema.uid]
+        const description = schema?.refs?.[root?.dict?.hiddenPaths]?.meta?.description
+        if (description === 'Host path style: win32') return 'win32'
+        if (description === 'Host path style: posix') return 'posix'
+      } catch {}
+      return undefined
+    }
+    function validHiddenPath(path, style) {
+      if (typeof path !== 'string' || path !== path.trim() || /[\x00-\x1f\x7f*?[\]{}]/.test(path)) return false
+      if (style === 'win32') return /^(?:[a-z]:[\\/]|\\\\[^\\/]+[\\/][^\\/]+)/i.test(path)
+      return style === 'posix' && path.startsWith('/')
+    }
+    function hiddenListNeedsRepair(value, style) {
+      if (value === undefined) return false
+      if (!Array.isArray(value)) return true
+      if (value.length && !style) return true
+      return value.some(path => typeof path !== 'string' || path === '' || path !== path.trim() || /[\x00-\x1f\x7f*?[\]{}]/.test(path) || (style && !validHiddenPath(path, style)))
+    }
+    function hiddenReplacementKey(snapshot, draft, style) {
+      try { return JSON.stringify([snapshot.revision, snapshot.value?.hiddenPaths, draft, style ?? null]) } catch { return undefined }
+    }
     const styles = `
       .writable-dirs{box-sizing:border-box;width:100%;max-width:1040px;color:var(--dsw-alias-label-primary);padding:2px 0 32px}
       .writable-dirs *{box-sizing:border-box}
@@ -37,7 +89,7 @@ window.__ModuleLoader__.load({
       .writable-dirs-card-copy{min-width:0;padding-top:1px}
       .writable-dirs textarea{display:block;width:100%;min-height:156px;resize:vertical;padding:11px 12px;border:1px solid var(--dsw-alias-border-l2);border-radius:8px;outline:none;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);font:12px/1.65 ui-monospace,SFMono-Regular,Consolas,monospace}
       .writable-dirs input[type=text]{display:block;width:100%;padding:9px 12px;margin-bottom:10px;border:1px solid var(--dsw-alias-border-l2);border-radius:8px;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);font:12px/1.5 ui-monospace,SFMono-Regular,Consolas,monospace}
-      .writable-dirs-workspaces{margin-top:14px}.writable-dirs-workspace{margin-top:12px;padding-top:12px;border-top:1px solid var(--dsw-alias-border-l1)}
+      .writable-dirs-workspaces{margin-top:14px}.writable-dirs-workspace{display:flex;align-items:flex-start;gap:12px;margin-top:12px;padding-top:12px;border-top:1px solid var(--dsw-alias-border-l1)}.writable-dirs-workspace-paths{flex:1;min-width:0;white-space:pre-wrap;overflow-wrap:anywhere;font:12px/1.5 ui-monospace,monospace}.writable-dirs-workspace-paths small{display:block;margin-top:4px;color:var(--dsw-alias-label-secondary)}
       .writable-dirs-action{padding:6px 10px;border:1px solid var(--dsw-alias-border-l2);border-radius:7px;background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary);cursor:pointer}
       .writable-dirs textarea::placeholder{color:var(--dsw-alias-label-secondary);opacity:.7}
       .writable-dirs textarea:focus-visible,.writable-dirs-switch:focus-visible,.writable-dirs-save:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:2px}
@@ -74,7 +126,7 @@ window.__ModuleLoader__.load({
           scope.effect(() => scope.locale.register(namespace, 'zh', {
             title: '文件访问与密钥保护', subtitle: '管理额外可写目录、隐藏路径和敏感内容防护。',
             folderAction: '工作区目录', primaryRoot: '主工作区', extraRoots: '附加可写目录', noSession: '请先打开工作区会话。', noRoots: '尚未添加附加目录', addFolder: '添加目录', manualAdd: '输入路径', confirmGrant: '确认授予此工作区写入权限？', confirmAdd: '确认添加', cancel: '取消', close: '关闭', remove: '移除', pathPlaceholder: '目录绝对路径', duplicate: '该目录已添加。', clearConflicts: '清除冲突配置', workspaceChanged: '工作区已切换，请重新打开。', configured: '已配置；实际授权取决于目录是否有效。',
-            workspaces: '工作区附加目录', workspaceHelp: '为指定工作区单独配置，每行一个附加目录。', workspacePath: '工作区主目录绝对路径', addWorkspace: '添加工作区', removeWorkspace: '移除', duplicateWorkspace: '工作区路径不能重复。',
+            workspaces: '工作区附加目录', workspaceHelp: '在侧栏添加目录；Windows 中同一物理工作区有多个路径别名时授权不会生效，请在此移除重复配置。', noWorkspaceEntries: '尚未配置工作区附加目录。', workspacePath: '工作区主目录绝对路径', addWorkspace: '添加工作区', removeWorkspace: '移除工作区配置', duplicateWorkspace: '工作区路径不能重复。',
             writable: '全局可写目录', detail: '仅在工作区可写模式生效。Windows Shell 支持仍需实机验证。',
             label: '额外可写目录，每行一个', hidden: '隐藏的文件与目录', hiddenDetail: '阻止访问指定路径；无效路径将阻止工具调用。',
             hiddenLabel: '隐藏路径，每行一个', protectNames: '保护敏感文件名', protectNamesHelp: '拦截 .env、私钥和常见凭据文件。',
@@ -83,14 +135,14 @@ window.__ModuleLoader__.load({
             rules: '防护规则', rulesDetail: '设置应用于当前配置档案中的所有会话。',
             pathHint: '每行一个绝对路径', pathCount: '条路径', unsaved: '有未保存的更改', synced: '设置已同步', loading: '正在加载设置',
             limits: '路径拦截和密钥掩码并非安全隔离；Shell、任意程序、编码内容、图片及部分结果通道可能绕过。',
-            invalid: '请输入有效的绝对路径；附加目录不能是根目录，工作区路径不能包含 . 或 .. 段。', hiddenSpaces: '隐藏路径不能以空格开头或结尾，请检查输入。', conflict: '配置已在别处修改；请重新打开本页后再保存。',
+            invalid: '请输入有效的绝对路径；附加目录不能是根目录，工作区路径不能包含 . 或 .. 段。', hiddenSpaces: '隐藏路径不能以空格开头或结尾，请检查输入。', hiddenRepairRequired: '原配置含无效条目，或暂时无法确认其有效性；如需按编辑框替换，请先明确确认。', confirmHiddenReplacement: '确认替换隐藏路径列表', hiddenReplacementConfirmed: '已确认替换，保存后可能改变保护范围。', hostUnknown: '无法确定主机路径格式，请连接主机后再修改路径。', unsupportedWorkspace: 'Windows 网络或设备工作区不支持工作区级目录配置。', conflict: '配置已在别处修改；请重新打开本页后再保存。',
             refused: '设置被拒绝或发生冲突', saved: '已保存', failed: '保存失败：', saving: '保存中…', save: '保存',
             unavailable: '设置尚不可用', readonly: '设置当前不可写',
           }))
           scope.effect(() => scope.locale.register(namespace, 'en', {
             title: 'File access and secret protection', subtitle: 'Manage writable directories, hidden paths, and sensitive content protection.',
             folderAction: 'Workspace folders', primaryRoot: 'Primary workspace', extraRoots: 'Additional writable folders', noSession: 'Open a workspace session first.', noRoots: 'No additional folders', addFolder: 'Add folder', manualAdd: 'Enter path', confirmGrant: 'Allow this workspace to write to this folder?', confirmAdd: 'Confirm', cancel: 'Cancel', close: 'Close', remove: 'Remove', pathPlaceholder: 'Absolute directory path', duplicate: 'This folder is already listed.', clearConflicts: 'Clear conflicting entries', workspaceChanged: 'Workspace changed; reopen this dialog.', configured: 'Configured; actual access depends on directory validity.',
-            workspaces: 'Workspace-specific directories', workspaceHelp: 'Configure additional directories for each workspace, one per line.', workspacePath: 'Absolute workspace root path', addWorkspace: 'Add workspace', removeWorkspace: 'Remove', duplicateWorkspace: 'Workspace paths must not be duplicated.',
+            workspaces: 'Workspace-specific directories', workspaceHelp: 'Add folders in the sidebar. On Windows, grants are disabled when aliases point to the same physical workspace; remove duplicate entries here.', noWorkspaceEntries: 'No workspace-specific directories configured.', workspacePath: 'Absolute workspace root path', addWorkspace: 'Add workspace', removeWorkspace: 'Remove workspace configuration', duplicateWorkspace: 'Workspace paths must not be duplicated.',
             writable: 'Global writable directories', detail: 'Applies in workspace-write mode. Windows shell support requires native verification.',
             label: 'Additional writable directories, one per line', hidden: 'Hidden files and directories', hiddenDetail: 'Block access to specified paths. Invalid paths block tool calls.',
             hiddenLabel: 'Hidden paths, one per line', protectNames: 'Protect sensitive filenames', protectNamesHelp: 'Block access to .env, private keys, and common credential files.',
@@ -99,71 +151,91 @@ window.__ModuleLoader__.load({
             rules: 'Protection rules', rulesDetail: 'Settings apply to all sessions in the current profile.',
             pathHint: 'One absolute path per line', pathCount: 'paths', unsaved: 'Unsaved changes', synced: 'Settings synced', loading: 'Loading settings',
             limits: 'Path checks and masking are not isolation; shells, arbitrary programs, encoded content, images, and some result channels may bypass them.',
-            invalid: 'Enter valid absolute paths; additional roots cannot be filesystem roots, and workspace paths cannot contain . or .. segments.', hiddenSpaces: 'Hidden paths cannot begin or end with whitespace.', conflict: 'Settings changed elsewhere; reopen this page before saving.',
+            invalid: 'Enter valid absolute paths; additional roots cannot be filesystem roots, and workspace paths cannot contain . or .. segments.', hiddenSpaces: 'Hidden paths cannot begin or end with whitespace.', hiddenRepairRequired: 'The saved list contains invalid entries or cannot currently be validated; explicitly confirm before replacing it.', confirmHiddenReplacement: 'Confirm replacement of hidden paths', hiddenReplacementConfirmed: 'Replacement confirmed; saving may change protection coverage.', hostUnknown: 'Cannot determine the host path format; reconnect before changing paths.', unsupportedWorkspace: 'Windows network or device workspaces do not support workspace-specific directories.', conflict: 'Settings changed elsewhere; reopen this page before saving.',
             refused: 'Settings were rejected or changed elsewhere', saved: 'Saved', failed: 'Save failed: ', saving: 'Saving…', save: 'Save',
             unavailable: 'Settings are unavailable', readonly: 'Settings are read-only',
           }))
           const t = scope.locale.bind(namespace)
           const form = scope.configForms.get('writable-directories')
+          const descriptions = scope.configForms.describe()
           function Page() {
             React.useSyncExternalStore(listener => scope.locale.subscribe(listener), () => scope.locale.getSnapshot())
+            React.useSyncExternalStore(listener => descriptions.subscribe(listener), () => descriptions.getSnapshot())
             const snapshot = React.useSyncExternalStore(
               listener => form.subscribe(listener),
               () => form.getSnapshot(),
             )
             const [draft, setDraft] = React.useState('')
+            const [rootsDirty, setRootsDirty] = React.useState(false)
             const [hiddenDraft, setHiddenDraft] = React.useState('')
+            const [hiddenDirty, setHiddenDirty] = React.useState(false)
+            const [hiddenConfirmation, setHiddenConfirmation] = React.useState(null)
             const [protectNames, setProtectNames] = React.useState(true)
             const [maskSecrets, setMaskSecrets] = React.useState(true)
             const [windowsShell, setWindowsShell] = React.useState(false)
+            const [workspaceDraft, setWorkspaceDraft] = React.useState([])
+            const [workspaceDirty, setWorkspaceDirty] = React.useState(false)
             const [dirty, setDirty] = React.useState(false)
             const [baseRevision, setBaseRevision] = React.useState(undefined)
             const [message, setMessage] = React.useState('')
             const [pending, setPending] = React.useState(false)
+            const readHostStyle = () => hostPathStyle(scope, snapshot)
+            const hiddenStyle = readHostStyle()
+            const hiddenNeedsRepair = hiddenListNeedsRepair(snapshot.value?.hiddenPaths, hiddenStyle)
+            const renderedConfirmationKey = hiddenReplacementKey(snapshot, hiddenDraft, hiddenStyle)
+            const hiddenReplacementConfirmed = typeof renderedConfirmationKey === 'string' && hiddenConfirmation === renderedConfirmationKey
             React.useEffect(() => {
               if (snapshot.status !== 'ready' || dirty) return
               const roots = snapshot.value?.writableRoots
               setDraft(Array.isArray(roots) ? roots.join('\n') : '')
+              setRootsDirty(false)
               const hidden = snapshot.value?.hiddenPaths
               setHiddenDraft(Array.isArray(hidden) ? hidden.join('\n') : '')
+              setHiddenDirty(false)
+              setHiddenConfirmation(null)
               setProtectNames(snapshot.value?.protectSensitiveNames !== false)
               setMaskSecrets(snapshot.value?.maskSecrets !== false)
               setWindowsShell(snapshot.value?.windowsShellExperimental === true)
+              const workspaces = snapshot.value?.workspaceRoots
+              setWorkspaceDraft(Array.isArray(workspaces) ? workspaces.map(row => ({ ...row, roots: Array.isArray(row?.roots) ? [...row.roots] : [] })) : [])
+              setWorkspaceDirty(false)
               setBaseRevision(snapshot.revision)
             }, [snapshot, dirty])
             async function save() {
+              if (snapshot.revision !== baseRevision || !matchingDescriptor(scope, snapshot)) { setMessage(t('conflict')); return }
               const roots = [...new Set(draft.split(/\r?\n/).map(s => s.trim()).filter(Boolean))]
               const hiddenLines = hiddenDraft.split(/\r?\n/).filter(line => line.trim() !== '')
-              if (hiddenLines.some(line => line !== line.trim())) {
+              const currentHostStyle = readHostStyle()
+              const confirmationKey = hiddenReplacementKey(snapshot, hiddenDraft, currentHostStyle)
+              if (hiddenDirty && hiddenListNeedsRepair(snapshot.value?.hiddenPaths, currentHostStyle) && (typeof confirmationKey !== 'string' || hiddenConfirmation !== confirmationKey)) { setMessage(t('hiddenRepairRequired')); return }
+              if (hiddenDirty && hiddenLines.some(line => line !== line.trim())) {
                 setMessage(t('hiddenSpaces'))
                 return
               }
               const hidden = [...new Set(hiddenLines)]
-              const absolutePath = path => {
-                if (path.includes('\0') || /^(?:\\\\[?.]\\)/.test(path)) return false
-                if (/^\/+[^/]/.test(path)) return true
-                if (/^[a-zA-Z]:[\\/]+[^\\/]/.test(path)) return true
-                return /^\\\\[^\\/]+[\\/][^\\/]+[\\/]+[^\\/]/.test(path)
-              }
-              if ([...roots, ...hidden].some(path => !absolutePath(path)) || hidden.some(path => /[*?[\]{}]/.test(path))) {
+              const needsStyle = (rootsDirty && roots.length > 0) || (hiddenDirty && hidden.length > 0)
+              const style = needsStyle ? currentHostStyle : undefined
+              if (needsStyle && !style) { setMessage(t('hostUnknown')); return }
+              if ((rootsDirty && roots.some(path => !validNonRootPath(path, style))) || (hiddenDirty && hidden.some(path => !validHiddenPath(path, style)))) {
                 setMessage(t('invalid'))
-                return
-              }
-              if (snapshot.revision !== baseRevision) {
-                setMessage(t('conflict'))
                 return
               }
               setPending(true)
               setMessage('')
               try {
-                const ok = await form.mutate([
-                  { op: 'set', path: ['writableRoots'], value: roots },
-                  { op: 'set', path: ['hiddenPaths'], value: hidden },
+                const changes = [
                   { op: 'set', path: ['protectSensitiveNames'], value: protectNames },
                   { op: 'set', path: ['maskSecrets'], value: maskSecrets },
                   { op: 'set', path: ['windowsShellExperimental'], value: windowsShell },
-                ], baseRevision)
+                ]
+                if (rootsDirty) changes.push({ op: 'set', path: ['writableRoots'], value: roots })
+                if (hiddenDirty) changes.push({ op: 'set', path: ['hiddenPaths'], value: hidden })
+                if (workspaceDirty) changes.push({ op: 'set', path: ['workspaceRoots'], value: workspaceDraft })
+                const ok = await form.mutate(changes, baseRevision)
                 if (!ok) throw new Error(t('refused'))
+                setWorkspaceDirty(false)
+                setRootsDirty(false)
+                setHiddenDirty(false)
                 setDirty(false)
                 setMessage(t('saved'))
               } catch (error) {
@@ -199,7 +271,7 @@ window.__ModuleLoader__.load({
                   h('textarea', {
                     'aria-label': t('label'), 'aria-describedby': 'writable-dirs-write-help', value: draft, disabled: !ready || pending,
                     spellCheck: false, placeholder: '/path/to/shared-directory',
-                    onChange: event => { setDraft(event.target.value); setDirty(true); setMessage('') },
+                    onChange: event => { setDraft(event.target.value); setRootsDirty(true); setDirty(true); setMessage('') },
                   }), fieldFooter(draft)),
                 h('section', { className: 'writable-dirs-card', 'aria-labelledby': 'writable-dirs-hidden-title' },
                   h('div', { className: 'writable-dirs-card-heading' },
@@ -210,8 +282,18 @@ window.__ModuleLoader__.load({
                   h('textarea', {
                     'aria-label': t('hiddenLabel'), 'aria-describedby': 'writable-dirs-hidden-help', value: hiddenDraft, disabled: !ready || pending,
                     spellCheck: false, placeholder: '/path/to/private-file-or-directory',
-                    onChange: event => { setHiddenDraft(event.target.value); setDirty(true); setMessage('') },
-                  }), fieldFooter(hiddenDraft))),
+                    onChange: event => { setHiddenDraft(event.target.value); setHiddenConfirmation(null); setHiddenDirty(true); setDirty(true); setMessage('') },
+                  }), fieldFooter(hiddenDraft),
+                  hiddenNeedsRepair ? h('div', { role: 'alert' },
+                    h('p', { className: 'writable-dirs-description' }, t(hiddenReplacementConfirmed ? 'hiddenReplacementConfirmed' : 'hiddenRepairRequired')),
+                    h('button', { className: 'writable-dirs-action', type: 'button', disabled: !ready || !snapshot.writable || pending || hiddenReplacementConfirmed, onClick: () => { const key = hiddenReplacementKey(snapshot, hiddenDraft, readHostStyle()); if (typeof key !== 'string') { setMessage(t('hiddenRepairRequired')); return }; setHiddenConfirmation(key); setHiddenDirty(true); setDirty(true); setMessage('') } }, t('confirmHiddenReplacement'))) : null)),
+              h('section', { className: 'writable-dirs-card writable-dirs-workspaces', 'aria-labelledby': 'writable-dirs-workspaces-title' },
+                h('div', { className: 'writable-dirs-card-heading' },
+                  h('span', { className: 'writable-dirs-icon' }, icon('folder')),
+                  h('div', { className: 'writable-dirs-card-copy' }, h('h3', { id: 'writable-dirs-workspaces-title' }, t('workspaces')), h('p', { className: 'writable-dirs-description' }, t('workspaceHelp')))),
+                workspaceDraft.length ? workspaceDraft.map((row, index) => h('div', { className: 'writable-dirs-workspace', key: `${row.workspace}:${index}` },
+                  h('div', { className: 'writable-dirs-workspace-paths' }, typeof row.workspace === 'string' ? row.workspace : '?', h('small', null, row.roots.join('\n'))),
+                  h('button', { className: 'writable-dirs-action', type: 'button', disabled: !ready || !snapshot.writable || pending, 'aria-label': `${t('removeWorkspace')}: ${row.workspace || '?'}`, onClick: () => { setWorkspaceDraft(workspaceDraft.filter((_, i) => i !== index)); setWorkspaceDirty(true); setDirty(true); setMessage('') } }, t('removeWorkspace')))) : h('p', { className: 'writable-dirs-description' }, t('noWorkspaceEntries'))),
               h('section', { className: 'writable-dirs-card writable-dirs-rules', 'aria-labelledby': 'writable-dirs-rules-title' },
                 h('div', { className: 'writable-dirs-card-heading' },
                   h('span', { className: 'writable-dirs-icon' }, icon('lock')),
@@ -229,6 +311,7 @@ window.__ModuleLoader__.load({
           }
           function WorkspaceFolders(props) {
             React.useSyncExternalStore(listener => scope.locale.subscribe(listener), () => scope.locale.getSnapshot())
+            React.useSyncExternalStore(listener => descriptions.subscribe(listener), () => descriptions.getSnapshot())
             const snapshot = React.useSyncExternalStore(listener => form.subscribe(listener), () => form.getSnapshot())
             const identity = props.useSessions(state => {
               const active = Object.values(state.byId || {}).filter(row => row?.retainedBy?.mainView > 0)
@@ -247,23 +330,13 @@ window.__ModuleLoader__.load({
             const [pending, setPending] = React.useState(false)
             const dialog = React.useRef(null)
             const trigger = React.useRef(null)
-            const key = path => {
-              const windows = /^(?:[a-z]:[\\/]|\\\\)/i.test(path)
-              const text = windows ? path.replaceAll('\\', '/').toLowerCase() : path
-              const prefix = windows && text.startsWith('//') ? '//' : windows ? text.slice(0, 2) + '/' : '/'
-              const rest = prefix === '//' ? text.slice(2) : windows ? text.slice(2) : text
-              const parts = []
-              for (const part of rest.split('/')) {
-                if (!part || part === '.') continue
-                if (part === '..') { if (parts.length > (prefix === '//' ? 2 : 0)) parts.pop() }
-                else parts.push(part)
-              }
-              return prefix + parts.join('/')
-            }
+            const style = hostPathStyle(scope, snapshot)
+            const unsupportedWorkspace = style === 'win32' && !!workspace && !/^[a-z]:[\\/]/i.test(workspace)
+            const key = path => pathKey(path, style)
             const entries = Array.isArray(snapshot.value?.workspaceRoots) ? snapshot.value.workspaceRoots : []
             const matches = pinned ? entries.filter(row => row && typeof row.workspace === 'string' && key(row.workspace) === key(pinned)) : []
             const roots = matches.length === 1 && Array.isArray(matches[0].roots) ? matches[0].roots : []
-            const canEdit = !!pinned && identity === pinnedIdentity && snapshot.status === 'ready' && snapshot.writable && !pending
+            const canEdit = !!pinned && !!style && !unsupportedWorkspace && identity === pinnedIdentity && snapshot.status === 'ready' && snapshot.writable && !pending
             const ready = canEdit && matches.length <= 1
             React.useEffect(() => { if (open) dialog.current?.focus() }, [open])
             const cancelAdd = () => { pickerEpoch.current++; setCandidate(null); setManual(false); setMessage(''); dialog.current?.focus() }
@@ -304,7 +377,7 @@ window.__ModuleLoader__.load({
             }
             function add() {
               const path = (candidate || '').trim()
-              if (!path || /[\x00-\x1f\x7f]/.test(path) || /^(?:\\\\[?.]\\)/.test(path) || !(/^\/+[^/]/.test(path) || /^[a-z]:[\\/]+[^\\/]/i.test(path) || /^\\\\[^\\/]+[\\/][^\\/]+[\\/]+[^\\/]/.test(path))) { setMessage(t('invalid')); return }
+              if (!validNonRootPath(path, style)) { setMessage(t('invalid')); return }
               if (roots.some(root => typeof root === 'string' && key(root) === key(path))) { setMessage(t('duplicate')); return }
               void change([...roots, path])
             }
@@ -321,10 +394,12 @@ window.__ModuleLoader__.load({
                   h('p', { className: 'wd-note' }, t('configured')),
                   h('div', { className: 'wd-footer' }, h('button', { type: 'button', disabled: !ready, onClick: () => void pick() }, `+ ${t('addFolder')}`), h('button', { type: 'button', disabled: !ready, onClick: () => { pickerEpoch.current++; setManual(true); setCandidate('') } }, t('manualAdd'))),
                   manual || candidate !== null ? h('div', null, h('input', { value: candidate || '', 'aria-label': t('pathPlaceholder'), placeholder: t('pathPlaceholder'), onChange: event => setCandidate(event.target.value) }), h('p', { className: 'wd-note' }, t('confirmGrant')), h('div', { className: 'wd-footer' }, h('button', { type: 'button', disabled: !ready, onClick: add }, t('confirmAdd')), h('button', { type: 'button', onClick: cancelAdd }, t('cancel')))) : null),
-                h('p', { className: 'wd-error', role: 'status' }, message || (pinned && identity !== pinnedIdentity ? t('workspaceChanged') : matches.length > 1 ? t('duplicateWorkspace') : '')),
+                h('p', { className: 'wd-error', role: 'status' }, message || (pinned && identity !== pinnedIdentity ? t('workspaceChanged') : pinned && !style ? t('hostUnknown') : pinned && unsupportedWorkspace ? t('unsupportedWorkspace') : matches.length > 1 ? t('duplicateWorkspace') : '')),
                 matches.length > 1 ? h('button', { type: 'button', disabled: !canEdit, onClick: () => void change([], true) }, t('clearConflicts')) : null)))
           }
-          scope.slots.inject('sidebar.footer.action', () => scope.slots.register({ name: 'sidebar.footer.action', id: 'writable-workspace-folders', order: 50, label: () => t('folderAction') }, WorkspaceFolders))
+          scope.inject(['uiSession'], sessionScope => {
+            sessionScope.slots.inject('sidebar.footer.action', () => sessionScope.slots.register({ name: 'sidebar.footer.action', id: 'writable-workspace-folders', order: 50, label: () => t('folderAction') }, WorkspaceFolders))
+          })
           scope.slots.inject('settings.section', () => scope.slots.register({
             name: 'settings.section', id: 'writable-directories', order: 26, label: () => t('title'),
           }, Page))

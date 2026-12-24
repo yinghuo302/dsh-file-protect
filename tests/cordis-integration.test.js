@@ -25,23 +25,31 @@ test('bundle patch disables the real base sandbox row before inserting replaceme
 test('real Loader exposes the disabled original entry to configEditor', { skip: !appDir || process.platform !== 'linux' }, async () => {
   const fixture = mkdtempSync(join(process.cwd(), '.writable-test-'))
   const configPath = join(fixture, 'cordis.json')
+  writeFileSync(join(fixture, 'package.json'), '{}')
   const provider = fileURLToPath(new URL('../sandbox-provider.js', import.meta.url))
-  writeFileSync(configPath, JSON.stringify([{ id: 'sandbox', name: '@deepseek-ai/dsh-sandbox-local', disabled: true }, { id: 'writable-directories-sandbox', name: provider }]))
+  const settingsPlugin = fileURLToPath(new URL('../index.js', import.meta.url))
+  writeFileSync(configPath, JSON.stringify([{ id: 'sandbox', name: '@deepseek-ai/dsh-sandbox-local', disabled: true }, { id: 'writable-directories-sandbox', name: provider }, { id: 'writable-directories', name: settingsPlugin }]))
   const moduleUrl = name => pathToFileURL(join(appDir, 'node_modules/@deepseek-ai', name, 'lib/index.js')).href
   const { Context, Service } = await import(moduleUrl('cordis'))
   const { Loader } = await import(moduleUrl('cordis-plugin-loader'))
   const { ConfigEditor } = await import(moduleUrl('dsh-config-editor'))
+  const { SettingsForms } = await import(moduleUrl('dsh-settings'))
   const { mountRootInclude } = await import(moduleUrl('dsh-app-boot'))
   const root = new Context()
   class Policy extends Service { constructor(ctx) { super(ctx, 'sandboxPolicy') } }
-  class Profile extends Service { constructor(ctx) { super(ctx, 'profileContext'); this.dir = fixture } }
+  class Profile extends Service { constructor(ctx) { super(ctx, 'profileContext'); this.dir = fixture; this.home = fixture; this.name = 'test' } }
   try {
     await root.plugin(Loader)
     await root.plugin(Policy)
     await mountRootInclude(root, configPath)
     await root.plugin(Profile)
     const editor = await root.plugin(ConfigEditor)
+    await root.plugin(SettingsForms)
     await root.loader.await()
+    const descriptor = root.get('settings').describe({ redactSecrets: true }).find(row => row.ns === 'writable-directories')
+    assert.ok(descriptor, 'real settings service exposes the plugin form')
+    const schema = descriptor.schema, formRoot = schema.refs[schema.uid]
+    assert.equal(schema.refs[formRoot.dict.hiddenPaths].meta.description, 'Host path style: posix')
     const entries = root.get('configEditor').entries()
     const originalEntry = entries.find(row => row.options.id === 'sandbox')
     const replacementEntry = entries.find(row => row.options.id === 'writable-directories-sandbox')
