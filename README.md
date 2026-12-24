@@ -40,7 +40,7 @@ DSH_APP_DIR=/path/to/dsh pnpm test
 
 Windows PowerShell 可使用 `$env:DSH_APP_DIR = 'C:\path\to\dsh'; pnpm test`；路径应指向包含 DSH `node_modules` 的目录。已安装 DSH 文件系统集成测试在 Windows 上会运行，Linux 专用的 runner 参数测试会跳过。
 
-当前测试包含 Windows 路径语义模拟、macOS Seatbelt 参数测试，以及已安装的 Linux DSH 文件沙箱与 bwrap / Landlock provider 参数测试；Windows NTFS 和 macOS 受限进程仍需对应主机实测。
+当前测试包含 Windows 路径语义模拟、macOS Seatbelt 参数测试，以及已安装 DSH 文件沙箱的双工作区隔离、全局目录、写入编辑和撤销回归；Linux 还覆盖 bwrap / Landlock provider 参数。未设置 `DSH_APP_DIR` 时真实 DSH 集成测试会跳过，应检查测试输出；双工作区文件测试还要求 fixture 不位于 DSH 默认可写临时目录内。Windows NTFS 和 macOS 受限进程仍需对应主机实测。
 
 另有默认跳过的 Windows 原生 ACL 验收，仅供**可丢弃 Windows 测试机、本地 NTFS 和独立测试账号**使用。它会在当前目录创建专用测试树，并真实修改其中目录的 ACL；路径组件的大小写必须与物理路径一致，无法确认时会拒绝清理并保留测试目录。正常完成时会尝试删除测试树，但异常退出或 ACL 拒绝可能导致残留；不应在真实工作区或敏感目录执行：
 
