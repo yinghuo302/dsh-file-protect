@@ -1,6 +1,6 @@
 import z from '@deepseek-ai/schemastery'
 import { selectWritableRoots, wrapFilesystem } from './sandbox.js'
-import { createSecurityGuard, createSecurityPostHandler } from './security.js'
+import { SECURITY_RULE_CATALOG, createSecurityGuard, createSecurityPostHandler } from './security.js'
 
 export const name = 'writable-directories'
 export const inject = ['sandboxPolicy']
@@ -12,6 +12,13 @@ export const Config = z.object({
   hiddenPaths: z.array(z.string()).default([]).volatile().description(`Host path style: ${process.platform === 'win32' ? 'win32' : 'posix'}`),
   protectSensitiveNames: z.boolean().default(true).volatile(),
   maskSecrets: z.boolean().default(true).volatile(),
+  // Catalog is Host-owned metadata, not a user-editable list of active defaults.
+  disabledNameRuleIds: z.array(z.string()).default([]).volatile().description(JSON.stringify({ version: 1, ...SECURITY_RULE_CATALOG })),
+  disabledMaskRuleIds: z.array(z.string()).default([]).volatile(),
+  extraNameRules: z.array(z.string()).default([]).volatile(),
+  extraDirSegments: z.array(z.string()).default([]).volatile(),
+  nameAllowPaths: z.array(z.string()).default([]).volatile(),
+  customMaskPrefixes: z.array(z.object({ prefix: z.string(), minSuffix: z.number() })).default([]).volatile(),
 })
 
 export function apply(ctx, config) {
@@ -36,6 +43,12 @@ export function apply(ctx, config) {
       hiddenPaths: readField('hiddenPaths', []),
       protectSensitiveNames: readField('protectSensitiveNames', true),
       maskSecrets: readField('maskSecrets', true),
+      disabledNameRuleIds: readField('disabledNameRuleIds', []),
+      disabledMaskRuleIds: readField('disabledMaskRuleIds', []),
+      extraNameRules: readField('extraNameRules', []),
+      extraDirSegments: readField('extraDirSegments', []),
+      nameAllowPaths: readField('nameAllowPaths', []),
+      customMaskPrefixes: readField('customMaskPrefixes', []),
     })
     scope.tools.guard(createSecurityGuard(readSecurity))
     scope.on('tools/post-execute', createSecurityPostHandler(readSecurity), { prepend: true })

@@ -97,7 +97,7 @@ const PATH_ARG_KEYS = [
  * Files that are safe examples/templates: never protected. Checked before any
  * deny rule, so `.env.example` stays readable while `.env` does not.
  */
-const ALLOW_BASENAMES = [
+export const ALLOW_BASENAMES = [
 	".env.example",
 	".env.sample",
 	".env.template",
@@ -111,7 +111,7 @@ const ALLOW_BASENAMES = [
  * Deliberately data-file shapes, not `*secret*`: a broad glob would also block
  * ordinary source files such as `secrets.ts` or `credentials-manager.py`.
  */
-const DEFAULT_NAME_RULES = [
+export const DEFAULT_NAME_RULES = [
 	// --- environment / dotenv files -------------------------------------
 	{ id: "env-file", match: ".env", reason: "dotenv file: may hold live secrets" },
 	{ id: "env-variant", match: ".env.*", reason: "environment-specific secret file" },
@@ -163,7 +163,7 @@ const DEFAULT_NAME_RULES = [
  * Directory segments protected wherever they appear in a path, so the whole
  * subtree is off-limits.
  */
-const DEFAULT_DIR_SEGMENTS = [
+export const DEFAULT_DIR_SEGMENTS = [
 	{ id: "ssh-dir", match: ".ssh", reason: "SSH config and keys" },
 	{ id: "aws-dir", match: ".aws", reason: "AWS credentials" },
 	{ id: "gnupg-dir", match: ".gnupg", reason: "GnuPG keyring" },
@@ -183,6 +183,7 @@ const BARE_PROTECTED_NAME = /^(?:credentials|secrets)$/i;
 
 /** Cache of compiled globs, keyed by the glob source. */
 const globCache = new Map();
+const MAX_GLOB_CACHE = 512;
 
 /** Compile a `*`/`?` glob into an anchored, case-insensitive RegExp. */
 function globToRegExp(glob) {
@@ -195,6 +196,7 @@ function globToRegExp(glob) {
 		else out += /[|\\{}()[\]^$+.]/.test(ch) ? `\\${ch}` : ch;
 	}
 	const re = new RegExp(`^${out}$`, "i");
+	if (globCache.size >= MAX_GLOB_CACHE) globCache.delete(globCache.keys().next().value);
 	globCache.set(glob, re);
 	return re;
 }
@@ -585,7 +587,7 @@ export function inspectConfig(config = {}) {
  * an allow pattern can never re-open something the operator explicitly hid —
  * including through a symlink. The allow list then wins over name/dir rules.
  */
-function classify(candidate, rules, roots, allow, resolveReal = realPathOfNearestExisting) {
+function classify(candidate, rules, roots, allow, allowedPaths, resolveReal = realPathOfNearestExisting, customSelector = false) {
 	const base = basename(candidate);
 	const segs = segments(candidate);
 
@@ -606,7 +608,19 @@ function classify(candidate, rules, roots, allow, resolveReal = realPathOfNeares
 		}
 	}
 
-	// 2. Explicit allow entries win over every name/dir rule.
+	// 2. Exact path exceptions never override explicit hidden roots. Preserve
+	// component casing on Windows so a distinct case-sensitive path is not opened.
+	const strictPath = (value) => process.platform === "win32" && /^[a-z]:/i.test(value) ? value[0].toUpperCase() + value.slice(1) : value;
+	const within = (subject, root) => subject === root || subject.startsWith(root.endsWith(path.sep) ? root : root + path.sep);
+	const subject = strictPath(candidate);
+	for (const allowed of allowedPaths) {
+		const root = strictPath(allowed);
+		if (!within(subject, root)) continue;
+		const realSubject = resolveReal(candidate), realRoot = resolveReal(allowed);
+		if (realSubject !== undefined && realRoot !== undefined && within(strictPath(realSubject), strictPath(realRoot))) return undefined;
+	}
+
+	// 3. Name exceptions win over name/dir rules, not configured hidden paths.
 	for (const pattern of allow) {
 		if (globToRegExp(pattern).test(base)) return undefined;
 		if (globToRegExp(pattern).test(candidate)) return undefined;
@@ -624,6 +638,12 @@ function classify(candidate, rules, roots, allow, resolveReal = realPathOfNeares
 		if (globToRegExp(rule.match).test(base)) return rule;
 	}
 
+	// With user-defined rules, broad selectors may match protected names even
+	// when their own literal prefix is empty. Keep this independently optional.
+	if (customSelector && rules.customGlob && rules.hasCustomRules && /[*?[\]{}]/.test(candidate)) {
+		return { id: "custom-glob", reason: "wildcard may reach a custom protected name" };
+	}
+
 	// 5. Glob heuristic: `cat .e*` and `cat .*` name no protected file
 	//    literally, but their expansion cannot escape the literal prefix, so a
 	//    prefix that covers a protected name is denied.
@@ -631,7 +651,7 @@ function classify(candidate, rules, roots, allow, resolveReal = realPathOfNeares
 	//    The threshold is two characters — or a bare `.`, which covers every
 	//    dotfile — because a single-letter prefix like `c*` or `s*` would deny
 	//    ordinary listing work while adding almost no protection.
-	if (/[*?]/.test(base)) {
+	if (rules.globExpansion && /[*?]/.test(base)) {
 		const prefix = globLiteralPrefix(base);
 		if (prefix.length >= 2 || prefix === ".") {
 			const covers = rules.names.some((rule) =>
@@ -649,9 +669,12 @@ function classify(candidate, rules, roots, allow, resolveReal = realPathOfNeares
 /** Build the guard configuration from the plugin row's `config`. */
 export function createGuard(config = {}) {
 	const roots = hiddenPathList(config);
-	const allow = [...ALLOW_BASENAMES, ...asArray(config.allow).map(String)];
+	const deny = (tool, target, rule) => config.structuredResult === true ? { ruleId: rule.id } : denial(tool, target, rule);
+	const disabled = new Set(asArray(config.disabledNameRuleIds));
+	const allow = [...ALLOW_BASENAMES.filter((name) => !disabled.has(`allow:${name}`)), ...asArray(config.allow).map(String)];
+	const allowedPaths = asArray(config.nameAllowPaths).map((entry) => path.resolve(String(entry)));
 	const names = [
-		...(config.protectSensitiveNames === false ? [] : DEFAULT_NAME_RULES),
+		...(config.protectSensitiveNames === false ? [] : DEFAULT_NAME_RULES.filter((rule) => !disabled.has(rule.id))),
 		...asArray(config.extraNameRules).map((entry, index) =>
 			typeof entry === "string"
 				? { id: `custom-${index}`, match: entry, reason: "custom rule" }
@@ -663,15 +686,17 @@ export function createGuard(config = {}) {
 		),
 	].filter((rule) => rule.match !== "");
 	const dirs = [
-		...(config.protectSensitiveNames === false ? [] : DEFAULT_DIR_SEGMENTS),
-		...asArray(config.extraDirSegments).map((entry) => ({
-			id: "custom-dir",
+		...(config.protectSensitiveNames === false ? [] : DEFAULT_DIR_SEGMENTS.filter((rule) => !disabled.has(rule.id))),
+		...asArray(config.extraDirSegments).map((entry, index) => ({
+			id: `custom-dir-${index}`,
 			match: String(entry),
 			reason: "custom directory rule",
 		})),
 	].filter((rule) => rule.match !== "");
 
-	const rules = { names, dirs };
+	const customNames = names.filter((rule) => rule.id.startsWith("custom-"));
+	const customDirs = dirs.filter((rule) => rule.id.startsWith("custom-dir-"));
+	const rules = { names, dirs, globExpansion: !disabled.has("glob-expansion"), customGlob: !disabled.has("custom-glob"), hasCustomRules: customNames.length > 0 || customDirs.length > 0 };
 
 	// Symlink resolution is a filesystem call; memoise it per tool invocation so a
 	// command with many tokens and many configured roots does not pay
@@ -685,8 +710,10 @@ export function createGuard(config = {}) {
 	};
 
 	/** Classify one resolved candidate; returns `{ hit, target }` or undefined. */
-	const findHit = (resolved, target) => {
-		const hit = classify(resolved, rules, roots, allow, cachedRealPath);
+	const findHit = (resolved, target, customSelector = false, unsafeOriginal = false) => {
+		// Lexical '..' and unexpanded globs can hide a symlink escape.
+		const safeExceptions = unsafeOriginal || /(?:^|[\\/])\.\.(?:[\\/]|$)|[*?[\]{}]/.test(target) ? [] : allowedPaths;
+		const hit = classify(resolved, rules, roots, allow, safeExceptions, cachedRealPath, customSelector);
 		return hit === undefined ? undefined : { hit, target };
 	};
 
@@ -694,13 +721,15 @@ export function createGuard(config = {}) {
 	 * Scan text tokens against every base directory the text can run in. All
 	 * bases are tried, because a command may `cd` before naming a relative path.
 	 */
-	const scanText = (text, bases, strict) => {
+	const scanText = (text, bases, strict, customSelector = false) => {
 		for (const candidate of shellCandidates(text)) {
 			if (candidate.fromQuote === true) continue;
+			const unsafeOriginal = /(?:^|[\\/])\.\.(?:[\\/]|$)|[*?[\]{}]/.test(candidate.value);
 			for (const variant of expandShellToken(candidate.value)) {
-				if (!looksLikePath(variant, { strict: strict || candidate.obfuscated })) continue;
+				const explicitCustom = (!strict || customSelector) && (customNames.some((rule) => globToRegExp(rule.match).test(basename(variant))) || customDirs.some((rule) => segments(variant).some((segment) => segment.toLowerCase() === rule.match.toLowerCase())));
+				if (!looksLikePath(variant, { strict: strict || candidate.obfuscated }) && !explicitCustom) continue;
 				for (const base of bases) {
-					const found = findHit(resolveCandidate(variant, base), variant);
+					const found = findHit(resolveCandidate(variant, base), variant, !strict || customSelector, unsafeOriginal);
 					if (found !== undefined) return found;
 					if (globCouldReachRoot(variant, base, roots)) {
 						return {
@@ -726,13 +755,13 @@ export function createGuard(config = {}) {
 			// string, or an array of strings, may itself name a path.
 			if (typeof args === "string") {
 				const found = scanText(args, [cwd], true);
-				return found === undefined ? undefined : denial(tool, found.target, found.hit);
+				return found === undefined ? undefined : deny(tool, found.target, found.hit);
 			}
 			if (Array.isArray(args)) {
 				for (const entry of args) {
 					if (typeof entry !== "string" || entry === "") continue;
 					const found = scanText(entry, [cwd], true);
-					if (found !== undefined) return denial(tool, found.target, found.hit);
+					if (found !== undefined) return deny(tool, found.target, found.hit);
 				}
 				return undefined;
 			}
@@ -745,7 +774,7 @@ export function createGuard(config = {}) {
 				const value = record[key];
 				if (typeof value !== "string" || value === "") continue;
 				const found = findHit(resolveCandidate(value, cwd), value);
-				if (found !== undefined) return denial(tool, found.target, found.hit);
+				if (found !== undefined) return deny(tool, found.target, found.hit);
 			}
 
 			// --- shell tools: command text scan ---------------------------
@@ -762,7 +791,7 @@ export function createGuard(config = {}) {
 					if (typeof value !== "string" || value === "") continue;
 					const bases = [shellBase, ...cdTargets(value, shellBase)];
 					const found = scanText(value, bases, false);
-					if (found !== undefined) return denial(tool, found.target, found.hit);
+					if (found !== undefined) return deny(tool, found.target, found.hit);
 				}
 			}
 
@@ -774,8 +803,8 @@ export function createGuard(config = {}) {
 				for (const key of SEARCH_ARG_KEYS) {
 					const value = record[key];
 					if (typeof value !== "string" || value === "") continue;
-					const found = scanText(value, [cwd], key === "pattern");
-					if (found !== undefined) return denial(tool, found.target, found.hit);
+					const found = scanText(value, [cwd], key === "pattern", tool === "glob");
+					if (found !== undefined) return deny(tool, found.target, found.hit);
 				}
 			}
 
@@ -785,7 +814,7 @@ export function createGuard(config = {}) {
 					const value = record[key];
 					if (typeof value !== "string" || value === "") continue;
 					const found = scanText(value, [cwd], true);
-					if (found !== undefined) return denial(tool, found.target, found.hit);
+					if (found !== undefined) return deny(tool, found.target, found.hit);
 				}
 			}
 		} catch (error) {
@@ -830,7 +859,7 @@ function denial(tool, target, rule) {
  * because a regex with a lazy body gap is either quadratic (unbounded) or leaks
  * large keys (bounded).
  */
-const REDACTION_PATTERNS = [
+export const REDACTION_PATTERNS = [
 	{ id: "openai-or-anthropic-key", re: /\bsk-(?:ant-|proj-)?[A-Za-z0-9_-]{16,}/g },
 	{ id: "stripe-key", re: /\b[rs]k_(?:live|test)_[A-Za-z0-9]{16,}/g },
 	{ id: "github-token", re: /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{30,})/g },
@@ -895,17 +924,19 @@ function escapeRegExp(literal) {
  * Replace every credential-shaped value in `text`.
  * @returns `{ text, count, kinds }`, or `null` when nothing matched.
  */
-export function redactText(text) {
+export function redactText(text, options = {}) {
 	if (typeof text !== "string" || text === "") return null;
+	const disabled = new Set(asArray(options.disabledMaskRuleIds));
 	const kinds = {};
 	let count = 0;
-	const pem = redactPrivateKeyBlocks(text);
+	const pem = disabled.has("private-key-block") ? { text, count: 0 } : redactPrivateKeyBlocks(text);
 	let out = pem.text;
 	if (pem.count > 0) {
 		count += pem.count;
 		kinds["private-key-block"] = pem.count;
 	}
 	for (const pattern of REDACTION_PATTERNS) {
+		if (disabled.has(pattern.id)) continue;
 		out = out.replace(pattern.re, () => {
 			count++;
 			kinds[pattern.id] = (kinds[pattern.id] ?? 0) + 1;

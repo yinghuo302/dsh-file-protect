@@ -51,6 +51,30 @@ window.__ModuleLoader__.load({
       } catch {}
       return undefined
     }
+    function readRuleCatalog(scope, snapshot) {
+      try {
+        const schema = matchingDescriptor(scope, snapshot)?.schema
+        const root = schema?.refs?.[schema.uid]
+        const text = schema?.refs?.[root?.dict?.disabledNameRuleIds]?.meta?.description
+        const catalog = JSON.parse(text)
+        const groups = ['names', 'directories', 'allows', 'heuristics', 'masks']
+        if (catalog.version !== 1 || !groups.every(key => Array.isArray(catalog[key]) && catalog[key].length <= 128 && catalog[key].every(rule => typeof rule.id === 'string' && typeof rule.match === 'string'))) return undefined
+        return catalog
+      } catch { return undefined }
+    }
+    function ruleLines(text) { return text.split(/\r?\n/).filter(line => line.trim() !== '') }
+    function validExtraName(rule) {
+      return typeof rule === 'string' && rule === rule.trim() && !!rule && rule.length <= 128 && !/[\\/\x00-\x1f\x7f?\[\]{}]/.test(rule) && (rule.match(/\*/g) ?? []).length <= 1 && rule !== '*'
+    }
+    function validExtraDir(rule) {
+      return typeof rule === 'string' && rule === rule.trim() && !!rule && rule.length <= 128 && rule !== '.' && rule !== '..' && !/[\\/\x00-\x1f\x7f*?\[\]{}]/.test(rule)
+    }
+    function parseMaskPrefix(line) {
+      const match = /^([A-Za-z0-9_-]{3,64}):([0-9]{1,3})$/.exec(line)
+      if (!match || !/[A-Za-z]/.test(match[1])) return undefined
+      const minSuffix = Number(match[2])
+      return minSuffix >= 4 && minSuffix <= 128 ? { prefix: match[1], minSuffix } : undefined
+    }
     function validHiddenPath(path, style) {
       if (typeof path !== 'string' || path !== path.trim() || /[\x00-\x1f\x7f*?[\]{}]/.test(path)) return false
       if (style === 'win32') return /^(?:[a-z]:[\\/]|\\\\[^\\/]+[\\/][^\\/]+)/i.test(path)
@@ -97,6 +121,10 @@ window.__ModuleLoader__.load({
       .writable-dirs-field-footer{display:flex;justify-content:space-between;gap:8px;margin-top:9px;color:var(--dsw-alias-label-secondary);font-size:11px}
       .writable-dirs-rules{margin-top:14px;padding:16px 16px 0}
       .writable-dirs-rules .writable-dirs-card-heading{margin-bottom:5px}
+      .writable-dirs-policy{margin-top:14px}.writable-dirs-policy-head{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;flex-wrap:wrap}.writable-dirs-policy-head .writable-dirs-card-heading{flex:1;min-width:240px}.writable-dirs-policy-search{width:min(260px,100%)!important;margin:0!important}
+      .writable-dirs-rule-group{border-top:1px solid var(--dsw-alias-border-l1);padding:12px 0}.writable-dirs-rule-group summary{display:flex;align-items:center;justify-content:space-between;gap:12px;cursor:pointer;font-size:13px;font-weight:600;list-style:none}.writable-dirs-rule-group summary::-webkit-details-marker{display:none}.writable-dirs-rule-group summary:after{content:'+';font-size:17px;color:var(--dsw-alias-label-secondary)}.writable-dirs-rule-group[open] summary:after{content:'−'}
+      .writable-dirs-rule-count{margin-left:auto;color:var(--dsw-alias-label-secondary);font-size:11px;font-weight:400}.writable-dirs-rule-list{max-height:340px;overflow:auto;margin-top:10px;border:1px solid var(--dsw-alias-border-l1);border-radius:9px}.writable-dirs-rule{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 12px;border-top:1px solid var(--dsw-alias-border-l1)}.writable-dirs-rule:first-child{border-top:0}.writable-dirs-rule-copy{min-width:0;flex:1}.writable-dirs-rule-code{display:block;white-space:pre-wrap;overflow-wrap:anywhere;font:12px/1.5 ui-monospace,SFMono-Regular,Consolas,monospace;color:var(--dsw-alias-label-primary)}.writable-dirs-rule-id{display:block;margin-top:2px;color:var(--dsw-alias-label-secondary);font-size:11px;overflow-wrap:anywhere}.writable-dirs-rule input{flex:none}.writable-dirs-rule-help{margin:8px 0;color:var(--dsw-alias-label-secondary);font-size:11px;line-height:1.5}.writable-dirs-rule-editor{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,270px),1fr));gap:12px;padding:12px 0}.writable-dirs-rule-editor label{display:block;font-size:12px;font-weight:600}.writable-dirs-rule-editor textarea{min-height:90px;margin-top:7px;font-weight:400}.writable-dirs-confirm{margin-top:12px;padding:12px;border:1px solid var(--dsw-alias-state-warn-primary);border-radius:9px;background:var(--dsw-alias-bg-layer-2)}.writable-dirs-confirm button{margin-top:9px}.writable-dirs-rule-empty{padding:12px;color:var(--dsw-alias-label-secondary);font-size:12px}
+      .writable-dirs button:focus-visible,.writable-dirs summary:focus-visible,.writable-dirs input:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:2px}
       .writable-dirs-option{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:14px 0;border-top:1px solid var(--dsw-alias-border-l1);cursor:pointer}
       .writable-dirs-option-copy{display:block;min-width:0}.writable-dirs-option-title{display:block;font-size:13px;font-weight:600;line-height:1.4}
       .writable-dirs-option-help{display:block;margin-top:3px;color:var(--dsw-alias-label-secondary);font-size:12px;line-height:1.5}
@@ -133,6 +161,8 @@ window.__ModuleLoader__.load({
             maskSecrets: '密钥结果掩码', maskSecretsHelp: '对工具结果中识别出的密钥和口令进行掩码。',
             windowsShell: 'Windows Shell 多目录（实验性）', windowsShellHelp: '默认关闭；启用会留下持久 ACL。目录移动后旧目录可能保留写入授权。尚未在 Windows 实机验证。',
             rules: '防护规则', rulesDetail: '设置应用于当前配置档案中的所有会话。',
+            rulePanel: '规则明细', rulePanelHelp: '逐条查看和调整；显式隐藏路径始终优先于名称例外。', ruleSearch: '搜索规则、模式或 ID', ruleNames: '敏感文件名', ruleDirs: '敏感目录名', ruleAllows: '示例文件名例外', ruleHeuristics: '通配符保守检查', ruleMasks: '结果掩码规则', ruleToggle: '启用规则', ruleEnabled: '启用', ruleExclusions: '排除模式', ruleTotal: '条', ruleNone: '没有匹配的规则', ruleUnavailable: '规则目录尚不可用，请更新并重启插件。', ruleMasterOff: '总开关当前关闭；以下设置会保留。', exampleAllowHelp: '启用例外会放行示例文件名，停用例外会恢复名称检查；显式隐藏路径始终优先。', globHelp: '自定义名称规则存在时，默认保守拦截通配符文件选择器；可单独关闭 custom-glob。显式隐藏路径检查始终保留。',
+            ruleCustom: '自定义规则', ruleCustomHelp: '每行一条；文件名只支持最多一个 *，目录名不支持通配符。命中 ID 从 0 开始对应行号；Shell 文本扫描可能保守拦截。', extraNames: '额外文件名模式', extraDirs: '额外目录名', allowPaths: '名称规则路径例外', allowPathsHelp: '绝对路径；目录包含子目录。只影响名称规则，不覆盖隐藏路径；符号链接目标须留在范围内；例外路径不能含 . 或 ..，带通配符或 .. 的输入不享受例外。', maskPrefixes: '自定义掩码前缀', maskPrefixesHelp: '每行“前缀:最少后缀长度”，如 demo_:16；仅字母、数字、_、-。命中 ID 从 0 开始对应行号；不要输入真实密钥。', invalidRule: '规则格式无效，请检查输入。', invalidStoredRules: '已保存的规则存在无效或无法验证的条目；修改对应列表会替换原值。', invalidStoredOptions: '已保存的防护开关无效；请手动调整对应开关并确认修复。', unknownRules: '未知的已停用规则：请移除后保存，否则工具调用会被保守拒绝。', removeUnknown: '移除未知规则', policyConfirm: '请确认防护规则变更；停用规则或添加例外可能降低保护。', policyDisabled: '停用', policyEnabled: '启用', policyAllowEnabled: '启用例外（放行）', policyAllowDisabled: '停用例外（恢复检查）', policyUpdated: '更新', confirmPolicySave: '确认规则变更并保存',
             pathHint: '每行一个绝对路径', pathCount: '条路径', unsaved: '有未保存的更改', synced: '设置已同步', loading: '正在加载设置',
             limits: '路径拦截和密钥掩码并非安全隔离；Shell、任意程序、编码内容、图片及部分结果通道可能绕过。',
             invalid: '请输入有效的绝对路径；附加目录不能是根目录，工作区路径不能包含 . 或 .. 段。', hiddenSpaces: '隐藏路径不能以空格开头或结尾，请检查输入。', hiddenRepairRequired: '原配置含无效条目，或暂时无法确认其有效性；如需按编辑框替换，请先明确确认。', confirmHiddenReplacement: '确认替换隐藏路径列表', hiddenReplacementConfirmed: '已确认替换，保存后可能改变保护范围。', hostUnknown: '无法确定主机路径格式，请连接主机后再修改路径。', unsupportedWorkspace: 'Windows 网络或设备工作区不支持工作区级目录配置。', conflict: '配置已在别处修改；请重新打开本页后再保存。',
@@ -149,6 +179,8 @@ window.__ModuleLoader__.load({
             maskSecrets: 'Mask secrets in results', maskSecretsHelp: 'Mask recognized credentials and passwords in tool results.',
             windowsShell: 'Windows shell multiple folders (experimental)', windowsShellHelp: 'Off by default; creates persistent ACLs. Moved directories may retain write access. Not yet tested on Windows.',
             rules: 'Protection rules', rulesDetail: 'Settings apply to all sessions in the current profile.',
+            rulePanel: 'Rule details', rulePanelHelp: 'Inspect and adjust each rule; explicitly hidden paths always take precedence over name exceptions.', ruleSearch: 'Search rules, patterns or IDs', ruleNames: 'Sensitive filenames', ruleDirs: 'Sensitive directory names', ruleAllows: 'Example filename exceptions', ruleHeuristics: 'Conservative wildcard checks', ruleMasks: 'Result masking rules', ruleToggle: 'Enable rule', ruleEnabled: 'enabled', ruleExclusions: 'Excluded pattern', ruleTotal: 'rules', ruleNone: 'No matching rules', ruleUnavailable: 'Rule catalog unavailable; update and restart the plugin.', ruleMasterOff: 'The master switch is off; these settings are retained.', exampleAllowHelp: 'Enabling an exception permits the example basename; disabling it restores name checks. Explicit hidden paths always win.', globHelp: 'With custom name rules, wildcard file selectors are conservatively blocked by default; custom-glob can be disabled separately. Explicit hidden-path checks remain active.',
+            ruleCustom: 'Custom rules', ruleCustomHelp: 'One per line; filenames support at most one *, directory names are literal. Match IDs use zero-based row indices; shell text scans can be conservative.', extraNames: 'Additional filename patterns', extraDirs: 'Additional directory names', allowPaths: 'Name-rule path exceptions', allowPathsHelp: 'Absolute paths; directories include descendants. Only name rules are affected, never hidden paths; symlink targets must stay within the exception. Exception paths cannot contain . or .. segments; wildcard and .. inputs are not exempt.', maskPrefixes: 'Custom masking prefixes', maskPrefixesHelp: 'One “prefix:minimum suffix length” per line, e.g. demo_:16; letters, digits, _ and - only. Match IDs use zero-based row indices. Do not enter actual secrets.', invalidRule: 'Invalid rule format; check the input.', invalidStoredRules: 'Saved rules contain invalid or unverifiable entries; editing those lists replaces their original values.', invalidStoredOptions: 'Saved protection switches are invalid; adjust each affected switch and confirm the repair.', unknownRules: 'Unknown disabled rules: remove and save them, or tool calls will be conservatively denied.', removeUnknown: 'Remove unknown rule', policyConfirm: 'Confirm security rule changes; disabling rules or adding exceptions may reduce protection.', policyDisabled: 'Disabled', policyEnabled: 'Enabled', policyAllowEnabled: 'Exception enabled (allow)', policyAllowDisabled: 'Exception disabled (checks restored)', policyUpdated: 'Updated', confirmPolicySave: 'Confirm rule changes and save',
             pathHint: 'One absolute path per line', pathCount: 'paths', unsaved: 'Unsaved changes', synced: 'Settings synced', loading: 'Loading settings',
             limits: 'Path checks and masking are not isolation; shells, arbitrary programs, encoded content, images, and some result channels may bypass them.',
             invalid: 'Enter valid absolute paths; additional roots cannot be filesystem roots, and workspace paths cannot contain . or .. segments.', hiddenSpaces: 'Hidden paths cannot begin or end with whitespace.', hiddenRepairRequired: 'The saved list contains invalid entries or cannot currently be validated; explicitly confirm before replacing it.', confirmHiddenReplacement: 'Confirm replacement of hidden paths', hiddenReplacementConfirmed: 'Replacement confirmed; saving may change protection coverage.', hostUnknown: 'Cannot determine the host path format; reconnect before changing paths.', unsupportedWorkspace: 'Windows network or device workspaces do not support workspace-specific directories.', conflict: 'Settings changed elsewhere; reopen this page before saving.',
@@ -172,6 +204,17 @@ window.__ModuleLoader__.load({
             const [hiddenConfirmation, setHiddenConfirmation] = React.useState(null)
             const [protectNames, setProtectNames] = React.useState(true)
             const [maskSecrets, setMaskSecrets] = React.useState(true)
+            const [optionDirty, setOptionDirty] = React.useState({})
+            const [disabledNames, setDisabledNames] = React.useState([])
+            const [disabledMasks, setDisabledMasks] = React.useState([])
+            const [extraNames, setExtraNames] = React.useState('')
+            const [extraDirs, setExtraDirs] = React.useState('')
+            const [nameAllows, setNameAllows] = React.useState('')
+            const [maskPrefixes, setMaskPrefixes] = React.useState('')
+            const [ruleDirty, setRuleDirty] = React.useState({})
+            const [ruleFilter, setRuleFilter] = React.useState('')
+            const [policyConfirmation, setPolicyConfirmation] = React.useState(null)
+            const [policySummary, setPolicySummary] = React.useState([])
             const [windowsShell, setWindowsShell] = React.useState(false)
             const [workspaceDraft, setWorkspaceDraft] = React.useState([])
             const [workspaceDirty, setWorkspaceDirty] = React.useState(false)
@@ -180,6 +223,7 @@ window.__ModuleLoader__.load({
             const [message, setMessage] = React.useState('')
             const [pending, setPending] = React.useState(false)
             const readHostStyle = () => hostPathStyle(scope, snapshot)
+            const catalog = readRuleCatalog(scope, snapshot)
             const hiddenStyle = readHostStyle()
             const hiddenNeedsRepair = hiddenListNeedsRepair(snapshot.value?.hiddenPaths, hiddenStyle)
             const renderedConfirmationKey = hiddenReplacementKey(snapshot, hiddenDraft, hiddenStyle)
@@ -195,13 +239,23 @@ window.__ModuleLoader__.load({
               setHiddenConfirmation(null)
               setProtectNames(snapshot.value?.protectSensitiveNames !== false)
               setMaskSecrets(snapshot.value?.maskSecrets !== false)
+              setOptionDirty({})
+              const list = name => Array.isArray(snapshot.value?.[name]) ? snapshot.value[name] : []
+              setDisabledNames([...list('disabledNameRuleIds')])
+              setDisabledMasks([...list('disabledMaskRuleIds')])
+              setExtraNames(list('extraNameRules').join('\n'))
+              setExtraDirs(list('extraDirSegments').join('\n'))
+              setNameAllows(list('nameAllowPaths').join('\n'))
+              setMaskPrefixes(list('customMaskPrefixes').map(rule => rule && typeof rule.prefix === 'string' ? `${rule.prefix}:${rule.minSuffix}` : '').join('\n'))
+              setRuleDirty({})
+              setPolicyConfirmation(null)
               setWindowsShell(snapshot.value?.windowsShellExperimental === true)
               const workspaces = snapshot.value?.workspaceRoots
               setWorkspaceDraft(Array.isArray(workspaces) ? workspaces.map(row => ({ ...row, roots: Array.isArray(row?.roots) ? [...row.roots] : [] })) : [])
               setWorkspaceDirty(false)
               setBaseRevision(snapshot.revision)
             }, [snapshot, dirty])
-            async function save() {
+            async function save(confirmedPolicy) {
               if (snapshot.revision !== baseRevision || !matchingDescriptor(scope, snapshot)) { setMessage(t('conflict')); return }
               const roots = [...new Set(draft.split(/\r?\n/).map(s => s.trim()).filter(Boolean))]
               const hiddenLines = hiddenDraft.split(/\r?\n/).filter(line => line.trim() !== '')
@@ -220,22 +274,78 @@ window.__ModuleLoader__.load({
                 setMessage(t('invalid'))
                 return
               }
+              const nameLines = ruleLines(extraNames), dirLines = ruleLines(extraDirs), allowLines = ruleLines(nameAllows), prefixLines = ruleLines(maskPrefixes)
+              const prefixes = prefixLines.map(parseMaskPrefix)
+              const ruleChanges = Object.values(ruleDirty).some(Boolean)
+              const policyChanged = ruleChanges || Object.values(optionDirty).some(Boolean)
+              if (policyChanged && !catalog) { setMessage(t('ruleUnavailable')); return }
+              const knownNames = new Set(catalog ? [...catalog.names, ...catalog.directories, ...catalog.allows, ...catalog.heuristics].map(rule => rule.id) : [])
+              const knownMasks = new Set(catalog ? catalog.masks.map(rule => rule.id) : [])
+              if ((ruleDirty.disabledNameRuleIds && (disabledNames.length > 128 || disabledNames.some(id => !knownNames.has(id)))) ||
+                  (ruleDirty.disabledMaskRuleIds && (disabledMasks.length > 128 || disabledMasks.some(id => !knownMasks.has(id)))) ||
+                  (ruleDirty.extraNameRules && (nameLines.length > 64 || nameLines.some(rule => !validExtraName(rule)))) ||
+                  (ruleDirty.extraDirSegments && (dirLines.length > 64 || dirLines.some(rule => !validExtraDir(rule)))) ||
+                  (ruleDirty.customMaskPrefixes && (prefixLines.length > 32 || prefixes.some(rule => !rule)))) { setMessage(t('invalidRule')); return }
+              if (ruleDirty.nameAllowPaths && allowLines.length && !currentHostStyle) { setMessage(t('hostUnknown')); return }
+              if (ruleDirty.nameAllowPaths && (allowLines.length > 64 || allowLines.some(path => /(?:^|[\\/])\.\.?(?:[\\/]|$)/.test(path) || !validHiddenPath(path, currentHostStyle) || !validNonRootPath(path, currentHostStyle)))) { setMessage(t('invalidRule')); return }
+              const changes = []
+              if (optionDirty.protectSensitiveNames) changes.push({ op: 'set', path: ['protectSensitiveNames'], value: protectNames })
+              if (optionDirty.maskSecrets) changes.push({ op: 'set', path: ['maskSecrets'], value: maskSecrets })
+              if (optionDirty.windowsShellExperimental) changes.push({ op: 'set', path: ['windowsShellExperimental'], value: windowsShell })
+              if (rootsDirty) changes.push({ op: 'set', path: ['writableRoots'], value: roots })
+              if (hiddenDirty) changes.push({ op: 'set', path: ['hiddenPaths'], value: hidden })
+              if (workspaceDirty) changes.push({ op: 'set', path: ['workspaceRoots'], value: workspaceDraft })
+              for (const [field, value] of Object.entries({ disabledNameRuleIds: disabledNames, disabledMaskRuleIds: disabledMasks, extraNameRules: nameLines, extraDirSegments: dirLines, nameAllowPaths: allowLines, customMaskPrefixes: prefixes })) {
+                if (ruleDirty[field]) changes.push({ op: 'set', path: [field], value })
+              }
+              const policyKey = JSON.stringify([snapshot.revision, snapshot.value, changes])
+              if (policyChanged && confirmedPolicy !== policyKey) {
+                const summary = []
+                const summarizeIds = (field, current) => {
+                  if (!ruleDirty[field]) return
+                  const before = Array.isArray(snapshot.value?.[field]) ? snapshot.value[field] : []
+                  const disabled = current.filter(id => !before.includes(id))
+                  const enabled = before.filter(id => !current.includes(id))
+                  const describe = (items, ordinary, exception) => {
+                    const normal = items.filter(id => typeof id !== 'string' || !id.startsWith('allow:'))
+                    const allows = items.filter(id => typeof id === 'string' && id.startsWith('allow:'))
+                    if (normal.length) summary.push(`${t(ordinary)}: ${normal.join(', ')}`)
+                    if (allows.length) summary.push(`${t(exception)}: ${allows.join(', ')}`)
+                  }
+                  describe(disabled, 'policyDisabled', 'policyAllowDisabled')
+                  describe(enabled, 'policyEnabled', 'policyAllowEnabled')
+                }
+                summarizeIds('disabledNameRuleIds', disabledNames)
+                summarizeIds('disabledMaskRuleIds', disabledMasks)
+                for (const [field, label, values] of [['extraNameRules', 'extraNames', nameLines], ['extraDirSegments', 'extraDirs', dirLines], ['nameAllowPaths', 'allowPaths', allowLines], ['customMaskPrefixes', 'maskPrefixes', prefixLines]]) {
+                  if (ruleDirty[field]) summary.push(`${t('policyUpdated')} ${t(label)}: ${values.length}`)
+                }
+                const repairs = invalidRuleFields.filter(([field]) => ruleDirty[field]).map(([, label]) => t(label))
+                if (repairs.length) summary.push(`${t('invalidStoredRules')} ${repairs.join(', ')}`)
+                const optionRepairs = invalidOptionFields.filter(([field]) => optionDirty[field]).map(([, label]) => t(label))
+                if (optionRepairs.length) summary.push(`${t('invalidStoredOptions')} ${optionRepairs.join(', ')}`)
+                if (optionDirty.protectSensitiveNames) summary.push(`${protectNames ? t('policyEnabled') : t('policyDisabled')}: ${t('protectNames')}`)
+                if (optionDirty.maskSecrets) summary.push(`${maskSecrets ? t('policyEnabled') : t('policyDisabled')}: ${t('maskSecrets')}`)
+                if (optionDirty.windowsShellExperimental) {
+                  summary.push(`${windowsShell ? t('policyEnabled') : t('policyDisabled')}: ${t('windowsShell')}`)
+                  if (windowsShell) summary.push(t('windowsShellHelp'))
+                }
+                if (rootsDirty) summary.push(`${t('policyUpdated')} ${t('writable')}: ${roots.length}`)
+                if (hiddenDirty) summary.push(`${t('policyUpdated')} ${t('hidden')}: ${hidden.length}`)
+                if (workspaceDirty) summary.push(`${t('policyUpdated')} ${t('workspaces')}: ${workspaceDraft.length}`)
+                setPolicySummary(summary); setPolicyConfirmation(policyKey); setMessage(t('policyConfirm')); return
+              }
               setPending(true)
               setMessage('')
               try {
-                const changes = [
-                  { op: 'set', path: ['protectSensitiveNames'], value: protectNames },
-                  { op: 'set', path: ['maskSecrets'], value: maskSecrets },
-                  { op: 'set', path: ['windowsShellExperimental'], value: windowsShell },
-                ]
-                if (rootsDirty) changes.push({ op: 'set', path: ['writableRoots'], value: roots })
-                if (hiddenDirty) changes.push({ op: 'set', path: ['hiddenPaths'], value: hidden })
-                if (workspaceDirty) changes.push({ op: 'set', path: ['workspaceRoots'], value: workspaceDraft })
                 const ok = await form.mutate(changes, baseRevision)
                 if (!ok) throw new Error(t('refused'))
                 setWorkspaceDirty(false)
                 setRootsDirty(false)
                 setHiddenDirty(false)
+                setOptionDirty({})
+                setRuleDirty({})
+                setPolicyConfirmation(null)
                 setDirty(false)
                 setMessage(t('saved'))
               } catch (error) {
@@ -248,12 +358,51 @@ window.__ModuleLoader__.load({
             const countPaths = value => value.split(/\r?\n/).filter(line => line.trim()).length
             const fieldFooter = value => h('div', { className: 'writable-dirs-field-footer' },
               h('span', null, t('pathHint')), h('span', null, `${countPaths(value)} ${t('pathCount')}`))
-            const option = (checked, setChecked, title, help) => h('label', { className: 'writable-dirs-option' },
+            const editable = ready && snapshot.writable && !pending
+            const option = (checked, setChecked, title, help, field) => h('label', { className: 'writable-dirs-option' },
               h('span', { className: 'writable-dirs-option-copy' },
                 h('span', { className: 'writable-dirs-option-title' }, t(title)),
                 h('span', { className: 'writable-dirs-option-help' }, t(help))),
-              h('input', { className: 'writable-dirs-switch', type: 'checkbox', checked, disabled: !ready || pending,
-                onChange: event => { setChecked(event.target.checked); setDirty(true); setMessage('') } }))
+              h('input', { className: 'writable-dirs-switch', type: 'checkbox', checked, disabled: !editable,
+                onChange: event => { setChecked(event.target.checked); setOptionDirty(previous => ({ ...previous, [field]: true })); setPolicyConfirmation(null); setDirty(true); setMessage('') } }))
+            const markRule = field => { setRuleDirty(previous => ({ ...previous, [field]: true })); setPolicyConfirmation(null); setDirty(true); setMessage('') }
+            const toggleRule = (rule, mask, checked) => {
+              const set = mask ? setDisabledMasks : setDisabledNames
+              set(previous => checked ? previous.filter(id => id !== rule.id) : [...new Set([...previous, rule.id])])
+              markRule(mask ? 'disabledMaskRuleIds' : 'disabledNameRuleIds')
+            }
+            const ruleGroup = (title, rules, mask = false, help = '') => {
+              const disabled = mask ? disabledMasks : disabledNames
+              const query = ruleFilter.trim().toLowerCase()
+              const visible = rules.filter(rule => !query || `${rule.id} ${rule.match} ${rule.reason ?? ''}`.toLowerCase().includes(query))
+              return h('details', { className: 'writable-dirs-rule-group', key: title },
+                h('summary', null, h('span', null, t(title)), h('span', { className: 'writable-dirs-rule-count' }, `${rules.filter(rule => !disabled.includes(rule.id)).length}/${rules.length} ${t('ruleEnabled')}`)),
+                help ? h('p', { className: 'writable-dirs-rule-help' }, t(help)) : null,
+                h('div', { className: 'writable-dirs-rule-list' }, visible.length ? visible.map(rule => h('label', { className: 'writable-dirs-rule', key: rule.id },
+                  h('span', { className: 'writable-dirs-rule-copy' }, h('code', { className: 'writable-dirs-rule-code' }, rule.match), h('span', { className: 'writable-dirs-rule-id' }, rule.id, rule.reason ? ` · ${rule.reason}` : ''), rule.exclusions ? h('span', { className: 'writable-dirs-rule-id' }, `${t('ruleExclusions')}: ${rule.exclusions}`) : null),
+                  h('input', { className: 'writable-dirs-switch', type: 'checkbox', checked: !disabled.includes(rule.id), disabled: !editable, 'aria-label': `${t('ruleToggle')}: ${rule.id}`, onChange: event => toggleRule(rule, mask, event.target.checked) }))) : h('div', { className: 'writable-dirs-rule-empty' }, t('ruleNone'))))
+            }
+            const ruleEditor = (label, help, field, value, setValue, placeholder) => {
+              const id = `writable-rule-${field}`
+              return h('div', null, h('label', { htmlFor: id }, t(label)), h('p', { className: 'writable-dirs-rule-help', id: `${id}-help` }, t(help)), h('textarea', { id, 'aria-label': t(label), 'aria-describedby': `${id}-help`, value, disabled: !editable || !catalog, spellCheck: false, placeholder, onChange: event => { setValue(event.target.value); markRule(field) } }))
+            }
+            const unknownRules = (list, known, set, field) => list.map((id, index) => ({ id, index })).filter(row => !known.has(row.id)).map(row => h('div', { className: 'writable-dirs-rule', key: `${field}:${row.index}` },
+              h('code', { className: 'writable-dirs-rule-code' }, String(row.id)), h('button', { className: 'writable-dirs-action', type: 'button', disabled: !editable, 'aria-label': `${t('removeUnknown')}: ${String(row.id)}`, onClick: () => { set(previous => previous.filter((_, index) => index !== row.index)); markRule(field) } }, t('removeUnknown'))))
+            const invalidOptionFields = [['protectSensitiveNames', 'protectNames'], ['maskSecrets', 'maskSecrets'], ['windowsShellExperimental', 'windowsShell']].filter(([field]) => snapshot.value?.[field] !== undefined && typeof snapshot.value[field] !== 'boolean')
+            const knownNameIds = new Set(catalog ? [...catalog.names, ...catalog.directories, ...catalog.allows, ...catalog.heuristics].map(rule => rule.id) : [])
+            const knownMaskIds = new Set(catalog ? catalog.masks.map(rule => rule.id) : [])
+            const unknown = catalog ? [...unknownRules(disabledNames, knownNameIds, setDisabledNames, 'disabledNameRuleIds'), ...unknownRules(disabledMasks, knownMaskIds, setDisabledMasks, 'disabledMaskRuleIds')] : []
+            const invalidRuleFields = catalog ? [
+              ['disabledNameRuleIds', 'ruleNames', 128, value => knownNameIds.has(value)],
+              ['disabledMaskRuleIds', 'ruleMasks', 128, value => knownMaskIds.has(value)],
+              ['extraNameRules', 'extraNames', 64, validExtraName],
+              ['extraDirSegments', 'extraDirs', 64, validExtraDir],
+              ['nameAllowPaths', 'allowPaths', 64, value => typeof value === 'string' && !/(?:^|[\\/])\.\.?(?:[\\/]|$)/.test(value) && !!hiddenStyle && validHiddenPath(value, hiddenStyle) && validNonRootPath(value, hiddenStyle)],
+              ['customMaskPrefixes', 'maskPrefixes', 32, value => !!value && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).every(key => key === 'prefix' || key === 'minSuffix') && typeof value.prefix === 'string' && typeof value.minSuffix === 'number' && !!parseMaskPrefix(`${value.prefix}:${value.minSuffix}`)],
+            ].filter(([field, , maximum, valid]) => {
+              const value = snapshot.value?.[field]
+              return value !== undefined && (!Array.isArray(value) || value.length > maximum || value.some(item => !valid(item)))
+            }) : []
             return h('section', { className: 'writable-dirs' },
               h('style', null, styles),
               h('header', { className: 'writable-dirs-header' },
@@ -269,9 +418,9 @@ window.__ModuleLoader__.load({
                       h('h3', { id: 'writable-dirs-write-title' }, t('writable')),
                       h('p', { className: 'writable-dirs-description', id: 'writable-dirs-write-help' }, t('detail')))),
                   h('textarea', {
-                    'aria-label': t('label'), 'aria-describedby': 'writable-dirs-write-help', value: draft, disabled: !ready || pending,
+                    'aria-label': t('label'), 'aria-describedby': 'writable-dirs-write-help', value: draft, disabled: !editable,
                     spellCheck: false, placeholder: '/path/to/shared-directory',
-                    onChange: event => { setDraft(event.target.value); setRootsDirty(true); setDirty(true); setMessage('') },
+                    onChange: event => { setDraft(event.target.value); setRootsDirty(true); setPolicyConfirmation(null); setDirty(true); setMessage('') },
                   }), fieldFooter(draft)),
                 h('section', { className: 'writable-dirs-card', 'aria-labelledby': 'writable-dirs-hidden-title' },
                   h('div', { className: 'writable-dirs-card-heading' },
@@ -280,33 +429,53 @@ window.__ModuleLoader__.load({
                       h('h3', { id: 'writable-dirs-hidden-title' }, t('hidden')),
                       h('p', { className: 'writable-dirs-description', id: 'writable-dirs-hidden-help' }, t('hiddenDetail')))),
                   h('textarea', {
-                    'aria-label': t('hiddenLabel'), 'aria-describedby': 'writable-dirs-hidden-help', value: hiddenDraft, disabled: !ready || pending,
+                    'aria-label': t('hiddenLabel'), 'aria-describedby': 'writable-dirs-hidden-help', value: hiddenDraft, disabled: !editable,
                     spellCheck: false, placeholder: '/path/to/private-file-or-directory',
-                    onChange: event => { setHiddenDraft(event.target.value); setHiddenConfirmation(null); setHiddenDirty(true); setDirty(true); setMessage('') },
+                    onChange: event => { setHiddenDraft(event.target.value); setHiddenConfirmation(null); setHiddenDirty(true); setPolicyConfirmation(null); setDirty(true); setMessage('') },
                   }), fieldFooter(hiddenDraft),
                   hiddenNeedsRepair ? h('div', { role: 'alert' },
                     h('p', { className: 'writable-dirs-description' }, t(hiddenReplacementConfirmed ? 'hiddenReplacementConfirmed' : 'hiddenRepairRequired')),
-                    h('button', { className: 'writable-dirs-action', type: 'button', disabled: !ready || !snapshot.writable || pending || hiddenReplacementConfirmed, onClick: () => { const key = hiddenReplacementKey(snapshot, hiddenDraft, readHostStyle()); if (typeof key !== 'string') { setMessage(t('hiddenRepairRequired')); return }; setHiddenConfirmation(key); setHiddenDirty(true); setDirty(true); setMessage('') } }, t('confirmHiddenReplacement'))) : null)),
+                    h('button', { className: 'writable-dirs-action', type: 'button', disabled: !ready || !snapshot.writable || pending || hiddenReplacementConfirmed, onClick: () => { const key = hiddenReplacementKey(snapshot, hiddenDraft, readHostStyle()); if (typeof key !== 'string') { setMessage(t('hiddenRepairRequired')); return }; setHiddenConfirmation(key); setHiddenDirty(true); setPolicyConfirmation(null); setDirty(true); setMessage('') } }, t('confirmHiddenReplacement'))) : null)),
               h('section', { className: 'writable-dirs-card writable-dirs-workspaces', 'aria-labelledby': 'writable-dirs-workspaces-title' },
                 h('div', { className: 'writable-dirs-card-heading' },
                   h('span', { className: 'writable-dirs-icon' }, icon('folder')),
                   h('div', { className: 'writable-dirs-card-copy' }, h('h3', { id: 'writable-dirs-workspaces-title' }, t('workspaces')), h('p', { className: 'writable-dirs-description' }, t('workspaceHelp')))),
                 workspaceDraft.length ? workspaceDraft.map((row, index) => h('div', { className: 'writable-dirs-workspace', key: `${row.workspace}:${index}` },
                   h('div', { className: 'writable-dirs-workspace-paths' }, typeof row.workspace === 'string' ? row.workspace : '?', h('small', null, row.roots.join('\n'))),
-                  h('button', { className: 'writable-dirs-action', type: 'button', disabled: !ready || !snapshot.writable || pending, 'aria-label': `${t('removeWorkspace')}: ${row.workspace || '?'}`, onClick: () => { setWorkspaceDraft(workspaceDraft.filter((_, i) => i !== index)); setWorkspaceDirty(true); setDirty(true); setMessage('') } }, t('removeWorkspace')))) : h('p', { className: 'writable-dirs-description' }, t('noWorkspaceEntries'))),
+                  h('button', { className: 'writable-dirs-action', type: 'button', disabled: !ready || !snapshot.writable || pending, 'aria-label': `${t('removeWorkspace')}: ${row.workspace || '?'}`, onClick: () => { setWorkspaceDraft(workspaceDraft.filter((_, i) => i !== index)); setWorkspaceDirty(true); setPolicyConfirmation(null); setDirty(true); setMessage('') } }, t('removeWorkspace')))) : h('p', { className: 'writable-dirs-description' }, t('noWorkspaceEntries'))),
               h('section', { className: 'writable-dirs-card writable-dirs-rules', 'aria-labelledby': 'writable-dirs-rules-title' },
                 h('div', { className: 'writable-dirs-card-heading' },
                   h('span', { className: 'writable-dirs-icon' }, icon('lock')),
                   h('div', { className: 'writable-dirs-card-copy' },
                     h('h3', { id: 'writable-dirs-rules-title' }, t('rules')),
                     h('p', { className: 'writable-dirs-description' }, t('rulesDetail')))),
-                option(protectNames, setProtectNames, 'protectNames', 'protectNamesHelp'),
-                option(maskSecrets, setMaskSecrets, 'maskSecrets', 'maskSecretsHelp'),
-                option(windowsShell, setWindowsShell, 'windowsShell', 'windowsShellHelp')),
+                invalidOptionFields.length ? h('p', { className: 'writable-dirs-rule-help', role: 'alert' }, `${t('invalidStoredOptions')} ${invalidOptionFields.map(([, label]) => t(label)).join(', ')}`) : null,
+                option(protectNames, setProtectNames, 'protectNames', 'protectNamesHelp', 'protectSensitiveNames'),
+                option(maskSecrets, setMaskSecrets, 'maskSecrets', 'maskSecretsHelp', 'maskSecrets'),
+                option(windowsShell, setWindowsShell, 'windowsShell', 'windowsShellHelp', 'windowsShellExperimental')),
+              h('section', { className: 'writable-dirs-card writable-dirs-policy', 'aria-labelledby': 'writable-dirs-policy-title' },
+                h('div', { className: 'writable-dirs-policy-head' },
+                  h('div', { className: 'writable-dirs-card-heading' }, h('span', { className: 'writable-dirs-icon' }, icon('shield')), h('div', { className: 'writable-dirs-card-copy' }, h('h3', { id: 'writable-dirs-policy-title' }, t('rulePanel')), h('p', { className: 'writable-dirs-description' }, t('rulePanelHelp')))),
+                  h('input', { className: 'writable-dirs-policy-search', type: 'text', 'aria-label': t('ruleSearch'), placeholder: t('ruleSearch'), value: ruleFilter, disabled: !catalog, onChange: event => setRuleFilter(event.target.value) })),
+                catalog ? h(React.Fragment, null,
+                  ruleGroup('ruleNames', catalog.names, false, protectNames ? '' : 'ruleMasterOff'),
+                  ruleGroup('ruleDirs', catalog.directories, false, protectNames ? '' : 'ruleMasterOff'),
+                  ruleGroup('ruleAllows', catalog.allows, false, 'exampleAllowHelp'),
+                  ruleGroup('ruleHeuristics', catalog.heuristics, false, 'globHelp'),
+                  ruleGroup('ruleMasks', catalog.masks, true, maskSecrets ? '' : 'ruleMasterOff'),
+                  invalidRuleFields.length ? h('p', { className: 'writable-dirs-rule-help', role: 'alert' }, `${t('invalidStoredRules')} ${invalidRuleFields.map(([, label]) => t(label)).join(', ')}`) : null,
+                  unknown.length ? h('div', { className: 'writable-dirs-confirm', role: 'alert' }, h('p', { className: 'writable-dirs-description' }, t('unknownRules')), unknown) : null,
+                  h('details', { className: 'writable-dirs-rule-group' }, h('summary', null, h('span', null, t('ruleCustom'))),
+                    h('div', { className: 'writable-dirs-rule-editor' },
+                      ruleEditor('extraNames', 'ruleCustomHelp', 'extraNameRules', extraNames, setExtraNames, '*.secret'),
+                      ruleEditor('extraDirs', 'ruleCustomHelp', 'extraDirSegments', extraDirs, setExtraDirs, 'private-data'),
+                      ruleEditor('allowPaths', 'allowPathsHelp', 'nameAllowPaths', nameAllows, setNameAllows, '/path/to/example'),
+                      ruleEditor('maskPrefixes', 'maskPrefixesHelp', 'customMaskPrefixes', maskPrefixes, setMaskPrefixes, 'demo_:16')))) : h('p', { className: 'writable-dirs-description' }, t('ruleUnavailable'))),
+              policyConfirmation ? h('div', { className: 'writable-dirs-confirm', role: 'alert' }, h('p', { className: 'writable-dirs-description' }, t('policyConfirm')), h('ul', { className: 'writable-dirs-rule-help' }, policySummary.map((item, index) => h('li', { key: index }, item))), h('button', { className: 'writable-dirs-action', type: 'button', disabled: !editable, onClick: () => void save(policyConfirmation) }, t('confirmPolicySave'))) : null,
               h('div', { className: 'writable-dirs-notice' }, icon('alert'), h('span', null, t('limits'))),
               h('footer', { className: 'writable-dirs-footer' },
                 h('span', { className: 'writable-dirs-status', role: 'status' }, message || (!ready ? t('unavailable') : !snapshot.writable ? t('readonly') : '')),
-                h('button', { className: 'writable-dirs-save', type: 'button', disabled: !ready || !snapshot.writable || !dirty || pending, onClick: save }, pending ? t('saving') : t('save'))),
+                h('button', { className: 'writable-dirs-save', type: 'button', disabled: !ready || !snapshot.writable || !dirty || pending, onClick: () => void save() }, pending ? t('saving') : t('save'))),
             )
           }
           function WorkspaceFolders(props) {

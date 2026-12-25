@@ -1,6 +1,6 @@
 {
   "name": "dsh-writable-directories-local",
-  "version": "0.5.2",
+  "version": "0.6.0",
   "license": "MIT",
   "description": "Manage writable directories, hidden paths, and credential masking in DSH",
   "type": "module",

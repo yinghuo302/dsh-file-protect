@@ -28,9 +28,8 @@ test('real DSH tool pipeline denies hidden paths and masks result values', { ski
     await root.plugin(Policy)
     await root.plugin(Prompt)
     await root.plugin(ToolRuntime)
-    const plugin = await root.plugin(Object.assign(apply, { inject: ['sandboxPolicy'], Config }), {
-      writableRoots: [hidden], hiddenPaths: [hidden], protectSensitiveNames: true, maskSecrets: true,
-    })
+    const base = { writableRoots: [hidden], hiddenPaths: [hidden], protectSensitiveNames: true, maskSecrets: true }
+    const plugin = await root.plugin(Object.assign(apply, { inject: ['sandboxPolicy'], Config }), base)
     let calls = 0
     await root.plugin(Object.assign(ctx => {
       ctx.tools.register({
@@ -59,10 +58,29 @@ test('real DSH tool pipeline denies hidden paths and masks result values', { ski
     assert.match(redacted.content[0].text, /redacted/)
     assert.match(redacted.value.text, /redacted/)
     assert.match(redacted.value.api_key, /redacted/)
+    const npmrcDenied = await run(join(fixture, '.npmrc'))
+    assert.equal(npmrcDenied.isError, true)
+    assert.match(JSON.stringify(npmrcDenied), /npmrc/)
+    assert.equal(calls, 1)
+    plugin.update({ ...base, disabledNameRuleIds: ['npmrc'], disabledMaskRuleIds: ['openai-or-anthropic-key'] })
+    await plugin.await()
+    const adjusted = await run(join(fixture, '.npmrc'))
+    assert.equal(adjusted.isError, false)
+    assert.equal(calls, 2)
+    assert.ok(JSON.stringify(adjusted).includes(fakeKey), 'the selected format rule was explicitly disabled')
+    assert.ok(!JSON.stringify(adjusted).includes('abcdefghijklmnopqrst'), 'other structured-field masking remains active')
+    const stillHidden = await run(join(hidden, 'file.txt'))
+    assert.equal(stillHidden.isError, true)
+    assert.equal(calls, 2)
+    plugin.update({ ...base, extraNameRules: ['**'] })
+    await plugin.await()
+    const invalid = await run(join(fixture, 'normal.txt'))
+    assert.equal(invalid.isError, true)
+    assert.equal(calls, 2, 'invalid live rule configuration must fail closed')
     await plugin.dispose()
     const afterUnload = await run(join(hidden, 'file.txt'))
     assert.equal(afterUnload.isError, false)
-    assert.equal(calls, 2)
+    assert.equal(calls, 3)
   } finally {
     await root.fiber.dispose()
     if (dirname(fixture) !== resolve(process.cwd()) || !basename(fixture).startsWith('.security-runtime-')) throw new Error('unexpected fixture')

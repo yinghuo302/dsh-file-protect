@@ -2,6 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import vm from 'node:vm'
+import { SECURITY_RULE_CATALOG } from '../security.js'
 
 const source = await readFile(new URL('../client.js', import.meta.url), 'utf8')
 
@@ -28,7 +29,7 @@ function fixture({ sessionAvailable = true, value = { writableRoots: [], workspa
   const form = { subscribe() {}, getSnapshot: () => snapshot, mutate: async (...args) => { mutations.push(args); return true } }
   const hostStyle = () => typeof schemaHostHome !== 'string' ? undefined : /^[a-z]:[\\/]/i.test(schemaHostHome) ? 'win32' : schemaHostHome.startsWith('/') ? 'posix' : undefined
   let descriptorValue
-  const describe = { subscribe() {}, getSnapshot: () => ({ view: { namespaces: [{ ns: 'writable-directories', revision: descriptorRevision ?? snapshot.revision, value: descriptorValue ?? snapshot.value, schema: { uid: 1, refs: { 1: { dict: { hiddenPaths: 2 } }, 2: { meta: { description: hostStyle() ? `Host path style: ${hostStyle()}` : '' } } } } }] } }) }
+  const describe = { subscribe() {}, getSnapshot: () => ({ view: { namespaces: [{ ns: 'writable-directories', revision: descriptorRevision ?? snapshot.revision, value: descriptorValue ?? snapshot.value, schema: { uid: 1, refs: { 1: { dict: { hiddenPaths: 2, disabledNameRuleIds: 3 } }, 2: { meta: { description: hostStyle() ? `Host path style: ${hostStyle()}` : '' } }, 3: { meta: { description: JSON.stringify({ version: 1, ...SECURITY_RULE_CATALOG }) } } } } }] } }) }
   const locale = { register() { return () => {} }, bind: () => key => key, subscribe() {}, getSnapshot: () => 'zh' }
   const scope = {
     locale,
@@ -54,6 +55,208 @@ function button(tree, label) {
   assert.ok(found, `button ${label} exists`)
   return found
 }
+
+test('rule catalog is visible and a disabled rule requires explicit confirmation', async () => {
+  const f = fixture(), Page = f.slots.get('settings.section')
+  f.render(Page)
+  let tree = f.render(Page)
+  const toggle = elements(tree).find(node => node.type === 'input' && node.props['aria-label'] === 'ruleToggle: npmrc')
+  assert.ok(toggle)
+  assert.equal(toggle.props.checked, true)
+  toggle.props.onChange({ target: { checked: false } })
+  tree = f.render(Page)
+  await button(tree, 'save').props.onClick()
+  assert.equal(f.mutations.length, 0)
+  tree = f.render(Page)
+  assert.ok(elements(tree).some(node => node.props?.role === 'alert' && elements(node).some(child => child.children.includes('policyConfirm'))))
+  await button(tree, 'confirmPolicySave').props.onClick()
+  const change = f.mutations[0][0].find(item => item.path[0] === 'disabledNameRuleIds')
+  assert.deepEqual(JSON.parse(JSON.stringify(change.value)), ['npmrc'])
+  assert.ok(!f.mutations[0][0].some(item => item.path[0] === 'disabledMaskRuleIds'))
+})
+
+test('rule confirmation expires when another rule is changed', async () => {
+  const f = fixture(), Page = f.slots.get('settings.section')
+  f.render(Page)
+  let tree = f.render(Page)
+  elements(tree).find(node => node.type === 'input' && node.props['aria-label'] === 'ruleToggle: npmrc').props.onChange({ target: { checked: false } })
+  tree = f.render(Page)
+  await button(tree, 'save').props.onClick()
+  tree = f.render(Page)
+  assert.ok(button(tree, 'confirmPolicySave'))
+  elements(tree).find(node => node.type === 'input' && node.props['aria-label'] === 'ruleToggle: env-file').props.onChange({ target: { checked: false } })
+  tree = f.render(Page)
+  assert.equal(elements(tree).some(node => node.type === 'button' && node.children.includes('confirmPolicySave')), false)
+  assert.equal(f.mutations.length, 0)
+  await button(tree, 'save').props.onClick()
+  tree = f.render(Page)
+  await button(tree, 'confirmPolicySave').props.onClick()
+  const change = f.mutations[0][0].find(item => item.path[0] === 'disabledNameRuleIds')
+  assert.deepEqual(JSON.parse(JSON.stringify(change.value)), ['npmrc', 'env-file'])
+})
+
+test('rule confirmation rejects a concurrent revision change', async () => {
+  const f = fixture(), Page = f.slots.get('settings.section')
+  f.render(Page)
+  let tree = f.render(Page)
+  elements(tree).find(node => node.type === 'input' && node.props['aria-label'] === 'ruleToggle: npmrc').props.onChange({ target: { checked: false } })
+  tree = f.render(Page)
+  await button(tree, 'save').props.onClick()
+  tree = f.render(Page)
+  const confirm = button(tree, 'confirmPolicySave')
+  f.snapshot.revision = 'new-revision'
+  await confirm.props.onClick()
+  assert.equal(f.mutations.length, 0)
+  tree = f.render(Page)
+  assert.ok(elements(tree).some(node => node.props?.role === 'status' && node.children.includes('conflict')))
+})
+
+test('mask format and path exceptions are separately editable with confirmation', async () => {
+  const f = fixture(), Page = f.slots.get('settings.section')
+  f.render(Page)
+  let tree = f.render(Page)
+  const mask = elements(tree).find(node => node.type === 'input' && node.props['aria-label'] === 'ruleToggle: structured-sensitive-field')
+  assert.ok(mask)
+  mask.props.onChange({ target: { checked: false } })
+  tree = f.render(Page)
+  const exception = elements(tree).find(node => node.type === 'textarea' && node.props['aria-label'] === 'allowPaths')
+  exception.props.onChange({ target: { value: '/workspace/example' } })
+  tree = f.render(Page)
+  await button(tree, 'save').props.onClick()
+  assert.equal(f.mutations.length, 0)
+  tree = f.render(Page)
+  await button(tree, 'confirmPolicySave').props.onClick()
+  const changes = f.mutations[0][0]
+  assert.deepEqual(JSON.parse(JSON.stringify(changes.find(item => item.path[0] === 'disabledMaskRuleIds').value)), ['structured-sensitive-field'])
+  assert.deepEqual(JSON.parse(JSON.stringify(changes.find(item => item.path[0] === 'nameAllowPaths').value)), ['/workspace/example'])
+  assert.ok(!changes.some(item => item.path[0] === 'hiddenPaths'))
+})
+
+test('path exceptions reject glob syntax and filesystem roots before save', async () => {
+  for (const [hostHome, invalid] of [['/home/user', '/tmp/private*'], ['/home/user', '/tmp/private?'], ['/home/user', '/tmp/[private]'], ['/home/user', '/tmp/{private}'], ['C:\\Users\\user', 'C:\\temp\\..'], ['C:\\Users\\user', 'C:\\temp\\file*']]) {
+    const f = fixture({ hostHome }), Page = f.slots.get('settings.section')
+    f.render(Page)
+    let tree = f.render(Page)
+    elements(tree).find(node => node.type === 'textarea' && node.props['aria-label'] === 'allowPaths').props.onChange({ target: { value: invalid } })
+    tree = f.render(Page)
+    await button(tree, 'save').props.onClick()
+    assert.equal(f.mutations.length, 0, invalid)
+    tree = f.render(Page)
+    assert.ok(elements(tree).some(node => node.props?.role === 'status' && node.children.includes('invalidRule')), invalid)
+  }
+})
+
+test('default exception confirmation distinguishes allowing and restoring checks', async () => {
+  for (const [initial, checked, expected] of [[[], false, 'policyAllowDisabled'], [['allow:.env.example'], true, 'policyAllowEnabled']]) {
+    const f = fixture({ value: { writableRoots: [], workspaceRoots: [], disabledNameRuleIds: initial } }), Page = f.slots.get('settings.section')
+    f.render(Page)
+    let tree = f.render(Page)
+    const toggle = elements(tree).find(node => node.type === 'input' && node.props['aria-label'] === 'ruleToggle: allow:.env.example')
+    assert.ok(toggle)
+    toggle.props.onChange({ target: { checked } })
+    tree = f.render(Page)
+    await button(tree, 'save').props.onClick()
+    tree = f.render(Page)
+    assert.ok(elements(tree).some(node => node.type === 'li' && typeof node.children[0] === 'string' && node.children[0].includes(expected)))
+    assert.equal(f.mutations.length, 0)
+  }
+})
+
+test('custom masking prefix is validated and saved only after confirmation', async () => {
+  const f = fixture(), Page = f.slots.get('settings.section')
+  f.render(Page)
+  let tree = f.render(Page)
+  const field = elements(tree).find(node => node.type === 'textarea' && node.props['aria-label'] === 'maskPrefixes')
+  assert.ok(field)
+  field.props.onChange({ target: { value: 'demo_:2' } })
+  tree = f.render(Page)
+  await button(tree, 'save').props.onClick()
+  assert.equal(f.mutations.length, 0)
+  tree = f.render(Page)
+  assert.ok(elements(tree).some(node => node.props?.role === 'status' && node.children.includes('invalidRule')))
+  elements(tree).find(node => node.type === 'textarea' && node.props['aria-label'] === 'maskPrefixes').props.onChange({ target: { value: 'demo_:6' } })
+  tree = f.render(Page)
+  await button(tree, 'save').props.onClick()
+  tree = f.render(Page)
+  await button(tree, 'confirmPolicySave').props.onClick()
+  const change = f.mutations[0][0].find(item => item.path[0] === 'customMaskPrefixes')
+  assert.deepEqual(JSON.parse(JSON.stringify(change.value)), [{ prefix: 'demo_', minSuffix: 6 }])
+})
+
+test('editing invalid saved rule data warns before replacing it', async () => {
+  const f = fixture({ value: { writableRoots: [], workspaceRoots: [], extraNameRules: ['', 'private*'] } }), Page = f.slots.get('settings.section')
+  f.render(Page)
+  let tree = f.render(Page)
+  assert.ok(elements(tree).some(node => node.props?.role === 'alert' && node.children.some(child => typeof child === 'string' && child.includes('invalidStoredRules'))))
+  elements(tree).find(node => node.type === 'textarea' && node.props['aria-label'] === 'extraNames').props.onChange({ target: { value: 'safe*' } })
+  tree = f.render(Page)
+  await button(tree, 'save').props.onClick()
+  assert.equal(f.mutations.length, 0)
+  tree = f.render(Page)
+  assert.ok(elements(tree).some(node => node.type === 'li' && typeof node.children[0] === 'string' && node.children[0].includes('invalidStoredRules')))
+  await button(tree, 'confirmPolicySave').props.onClick()
+  const value = f.mutations[0][0].find(item => item.path[0] === 'extraNameRules').value
+  assert.deepEqual(JSON.parse(JSON.stringify(value)), ['safe*'])
+})
+
+test('unknown disabled rules remain visible and can be explicitly removed', async () => {
+  const f = fixture({ value: { writableRoots: [], workspaceRoots: [], disabledNameRuleIds: ['future-rule'] } }), Page = f.slots.get('settings.section')
+  f.render(Page)
+  let tree = f.render(Page)
+  const remove = elements(tree).find(node => node.type === 'button' && node.props['aria-label'] === 'removeUnknown: future-rule')
+  assert.ok(remove)
+  remove.props.onClick()
+  tree = f.render(Page)
+  await button(tree, 'save').props.onClick()
+  tree = f.render(Page)
+  await button(tree, 'confirmPolicySave').props.onClick()
+  const change = f.mutations[0][0].find(item => item.path[0] === 'disabledNameRuleIds')
+  assert.deepEqual(JSON.parse(JSON.stringify(change.value)), [])
+})
+
+test('unrelated saves do not rewrite invalid saved protection switches', async () => {
+  const f = fixture({ value: { writableRoots: [], workspaceRoots: [], maskSecrets: 'invalid' } }), Page = f.slots.get('settings.section')
+  f.render(Page)
+  let tree = f.render(Page)
+  assert.ok(elements(tree).some(node => node.props?.role === 'alert' && node.children.some(child => typeof child === 'string' && child.includes('invalidStoredOptions'))))
+  elements(tree).find(node => node.type === 'textarea' && node.props['aria-label'] === 'label').props.onChange({ target: { value: '/tmp/writable' } })
+  tree = f.render(Page)
+  await button(tree, 'save').props.onClick()
+  const changes = f.mutations[0][0]
+  assert.ok(changes.some(item => item.path[0] === 'writableRoots'))
+  assert.ok(!changes.some(item => ['protectSensitiveNames', 'maskSecrets', 'windowsShellExperimental'].includes(item.path[0])))
+})
+
+test('repairing an invalid switch requires explicit confirmation', async () => {
+  const f = fixture({ value: { writableRoots: [], workspaceRoots: [], maskSecrets: 'invalid' } }), Page = f.slots.get('settings.section')
+  f.render(Page)
+  let tree = f.render(Page)
+  const option = elements(tree).find(node => node.type === 'label' && elements(node).some(child => child.children?.includes('maskSecrets')))
+  const checkbox = elements(option).find(node => node.type === 'input' && node.props.type === 'checkbox')
+  assert.ok(checkbox)
+  checkbox.props.onChange({ target: { checked: false } })
+  tree = f.render(Page)
+  await button(tree, 'save').props.onClick()
+  assert.equal(f.mutations.length, 0)
+  tree = f.render(Page)
+  assert.ok(elements(tree).some(node => node.type === 'li' && typeof node.children[0] === 'string' && node.children[0].includes('invalidStoredOptions')))
+  await button(tree, 'confirmPolicySave').props.onClick()
+  assert.equal(f.mutations[0][0].find(item => item.path[0] === 'maskSecrets').value, false)
+})
+
+test('read-only settings disable path and policy editors', () => {
+  const f = fixture(), Page = f.slots.get('settings.section')
+  f.snapshot.writable = false
+  f.render(Page)
+  const tree = f.render(Page)
+  for (const label of ['label', 'hiddenLabel', 'extraNames', 'extraDirs', 'allowPaths', 'maskPrefixes']) {
+    const field = elements(tree).find(node => node.type === 'textarea' && node.props['aria-label'] === label)
+    assert.ok(field, label)
+    assert.equal(field.props.disabled, true, label)
+  }
+  const toggle = elements(tree).find(node => node.type === 'input' && node.props['aria-label'] === 'ruleToggle: npmrc')
+  assert.equal(toggle.props.disabled, true)
+})
 
 test('workspace action waits for the session UI service', () => {
   const f = fixture({ sessionAvailable: false })

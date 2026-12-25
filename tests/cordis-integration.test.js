@@ -50,6 +50,9 @@ test('real Loader exposes the disabled original entry to configEditor', { skip: 
     assert.ok(descriptor, 'real settings service exposes the plugin form')
     const schema = descriptor.schema, formRoot = schema.refs[schema.uid]
     assert.equal(schema.refs[formRoot.dict.hiddenPaths].meta.description, 'Host path style: posix')
+    const rules = JSON.parse(schema.refs[formRoot.dict.disabledNameRuleIds].meta.description)
+    assert.ok(rules.names.some(rule => rule.id === 'npmrc' && rule.match === '.npmrc'))
+    assert.ok(rules.masks.some(rule => rule.id === 'structured-sensitive-field'))
     const entries = root.get('configEditor').entries()
     const originalEntry = entries.find(row => row.options.id === 'sandbox')
     const replacementEntry = entries.find(row => row.options.id === 'writable-directories-sandbox')
