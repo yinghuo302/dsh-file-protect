@@ -40,9 +40,10 @@ function fixture({ sessionAvailable = true, value = { writableRoots: [], workspa
     get: name => name === 'remote' ? { $host: { home: currentHostHome } } : undefined,
   }
   const window = { __ModuleLoader__: { load: descriptor => descriptor.factory(name => { assert.equal(name, 'react'); return React }).apply(scope) } }
-  new vm.Script(source).runInNewContext({ window })
+  const document = { activeElement: null }
+  new vm.Script(source).runInNewContext({ window, document })
   const render = (component, props) => { cursor = 0; return component(props) }
-  return { slots, mutations, render, snapshot, setHostHome: value => { currentHostHome = value; schemaHostHome = value }, setRemoteHome: value => { currentHostHome = value }, setDescriptorRevision: value => { descriptorRevision = value }, setDescriptorValue: value => { descriptorValue = value }, activateSession: () => { sessionAvailable = true; for (const callback of pendingSession.splice(0)) callback(scope) } }
+  return { slots, mutations, render, snapshot, document, setHostHome: value => { currentHostHome = value; schemaHostHome = value }, setRemoteHome: value => { currentHostHome = value }, setDescriptorRevision: value => { descriptorRevision = value }, setDescriptorValue: value => { descriptorValue = value }, activateSession: () => { sessionAvailable = true; for (const callback of pendingSession.splice(0)) callback(scope) } }
 }
 
 function elements(node) {
@@ -55,6 +56,99 @@ function button(tree, label) {
   assert.ok(found, `button ${label} exists`)
   return found
 }
+
+test('settings use accessible tabs with controls in their requested sections', () => {
+  const f = fixture({ value: { writableRoots: [], workspaceRoots: [{ workspace: '/workspace', roots: ['/extra'] }] } }), Page = f.slots.get('settings.section')
+  f.render(Page)
+  let tree = f.render(Page)
+  const all = elements(tree), tabs = all.filter(node => node.props?.role === 'tab')
+  assert.equal(tabs.length, 3)
+  assert.deepEqual(tabs.map(node => node.props['aria-selected']), [true, false, false])
+  const getPanel = name => elements(tree).find(node => node.props?.role === 'tabpanel' && node.props.id === `writable-panel-${name}`)
+  const writable = getPanel('writable'), hidden = getPanel('hidden'), rules = getPanel('rules')
+  assert.equal(writable.props.hidden, false); assert.equal(hidden.props.hidden, true); assert.equal(rules.props.hidden, true)
+  assert.ok(elements(writable).some(node => node.type === 'textarea' && node.props['aria-label'] === 'label'))
+  assert.ok(elements(writable).some(node => node.type === 'label' && elements(node).some(child => child.children.includes('windowsShell'))))
+  assert.ok(elements(hidden).some(node => node.type === 'textarea' && node.props['aria-label'] === 'hiddenLabel'))
+  assert.ok(elements(rules).some(node => node.type === 'input' && node.props['aria-label'] === 'ruleToggle: npmrc'))
+  assert.ok(!all.some(node => node.type === 'button' && String(node.props['aria-label']).startsWith('removeWorkspace:')))
+  assert.ok(!all.some(node => node.children.includes('workspaceHelp') || node.children.includes('subtitle') || node.children.includes('title')))
+  tabs[1].props.onClick()
+  tree = f.render(Page)
+  assert.equal(getPanel('hidden').props.hidden, false)
+  assert.equal(getPanel('writable').props.hidden, true)
+  let focused = false, prevented = false
+  const hiddenTab = elements(tree).find(node => node.props?.role === 'tab' && node.props.id === 'writable-tab-hidden')
+  hiddenTab.props.onKeyDown({ key: 'ArrowRight', preventDefault: () => { prevented = true }, currentTarget: { parentElement: { querySelector: () => ({ focus: () => { focused = true } }) } } })
+  tree = f.render(Page)
+  assert.equal(getPanel('rules').props.hidden, false)
+  assert.ok(focused && prevented)
+})
+
+test('tab switching preserves drafts and saves all dirty sections atomically', async () => {
+  const f = fixture(), Page = f.slots.get('settings.section')
+  f.render(Page)
+  let tree = f.render(Page)
+  elements(tree).find(node => node.type === 'textarea' && node.props['aria-label'] === 'label').props.onChange({ target: { value: '/data/shared' } })
+  tree = f.render(Page)
+  elements(tree).find(node => node.props?.role === 'tab' && node.props.id === 'writable-tab-hidden').props.onClick()
+  tree = f.render(Page)
+  elements(tree).find(node => node.type === 'textarea' && node.props['aria-label'] === 'hiddenLabel').props.onChange({ target: { value: '/private' } })
+  tree = f.render(Page)
+  elements(tree).find(node => node.props?.role === 'tab' && node.props.id === 'writable-tab-rules').props.onClick()
+  tree = f.render(Page)
+  elements(tree).find(node => node.type === 'input' && node.props['aria-label'] === 'ruleToggle: npmrc').props.onChange({ target: { checked: false } })
+  tree = f.render(Page)
+  elements(tree).find(node => node.props?.role === 'tab' && node.props.id === 'writable-tab-writable').props.onClick()
+  tree = f.render(Page)
+  assert.equal(elements(tree).find(node => node.type === 'textarea' && node.props['aria-label'] === 'label').props.value, '/data/shared')
+  assert.equal(elements(tree).find(node => node.type === 'textarea' && node.props['aria-label'] === 'hiddenLabel').props.value, '/private')
+  await button(tree, 'save').props.onClick()
+  assert.equal(f.mutations.length, 0)
+  tree = f.render(Page)
+  assert.ok(elements(tree).some(node => node.type === 'li' && node.children[0].includes('policyUpdated writable')))
+  assert.ok(elements(tree).some(node => node.type === 'li' && node.children[0].includes('policyUpdated hidden')))
+  await button(tree, 'confirmPolicySave').props.onClick()
+  const changes = f.mutations[0][0]
+  assert.deepEqual(JSON.parse(JSON.stringify(changes.map(change => change.path[0]).sort())), ['disabledNameRuleIds', 'hiddenPaths', 'writableRoots'])
+  assert.ok(!changes.some(change => change.path[0] === 'workspaceRoots'))
+})
+
+test('Windows shell option remains in global tab and requires confirmation', async () => {
+  const f = fixture(), Page = f.slots.get('settings.section')
+  f.render(Page)
+  let tree = f.render(Page)
+  const globalPanel = elements(tree).find(node => node.props?.role === 'tabpanel' && node.props.id === 'writable-panel-writable')
+  const option = elements(globalPanel).find(node => node.type === 'label' && elements(node).some(child => child.children.includes('windowsShell')))
+  const checkbox = elements(option).find(node => node.type === 'input')
+  checkbox.props.onChange({ target: { checked: true } })
+  tree = f.render(Page)
+  await button(tree, 'save').props.onClick()
+  assert.equal(f.mutations.length, 0)
+  tree = f.render(Page)
+  assert.ok(elements(tree).some(node => node.type === 'li' && node.children.includes('windowsShellHelp')))
+  await button(tree, 'confirmPolicySave').props.onClick()
+  const changes = f.mutations[0][0]
+  assert.equal(changes.find(change => change.path[0] === 'windowsShellExperimental').value, true)
+  assert.ok(!changes.some(change => change.path[0] === 'workspaceRoots'))
+})
+
+test('tab changes keep confirmation until the draft changes', async () => {
+  const f = fixture(), Page = f.slots.get('settings.section')
+  f.render(Page)
+  let tree = f.render(Page)
+  elements(tree).find(node => node.type === 'input' && node.props['aria-label'] === 'ruleToggle: npmrc').props.onChange({ target: { checked: false } })
+  tree = f.render(Page)
+  await button(tree, 'save').props.onClick()
+  tree = f.render(Page)
+  elements(tree).find(node => node.props?.role === 'tab' && node.props.id === 'writable-tab-hidden').props.onClick()
+  tree = f.render(Page)
+  assert.ok(button(tree, 'confirmPolicySave'))
+  elements(tree).find(node => node.type === 'textarea' && node.props['aria-label'] === 'hiddenLabel').props.onChange({ target: { value: '/private' } })
+  tree = f.render(Page)
+  assert.equal(elements(tree).some(node => node.type === 'button' && node.children.includes('confirmPolicySave')), false)
+  assert.equal(f.mutations.length, 0)
+})
 
 test('rule catalog is visible and a disabled rule requires explicit confirmation', async () => {
   const f = fixture(), Page = f.slots.get('settings.section')
@@ -351,38 +445,201 @@ test('workspace UI will not save an open dialog after session switches', () => {
   assert.equal(f.mutations.length, 0)
 })
 
-test('settings list removes only the selected conflicting workspace on save', async () => {
+test('sidebar removes only the selected conflicting workspace after confirmation', async () => {
   const value = { writableRoots: [], hiddenPaths: ['/private', ' '], workspaceRoots: [{ workspace: 'C:\\work', roots: ['D:\\one'] }, { workspace: 'C:\\junction', roots: ['D:\\two'] }] }
-  const f = fixture({ value }), Page = f.slots.get('settings.section')
-  f.render(Page)
-  let tree = f.render(Page)
+  const f = fixture({ value, hostHome: 'C:\\Users\\user' }), Sidebar = f.slots.get('sidebar.footer.action')
+  const props = { wide: true, useSessions: selector => selector({ byId: { s: { id: 's', cwd: 'C:\\work', retainedBy: { mainView: 1 } } } }) }
+  let tree = f.render(Sidebar, props)
+  elements(tree).find(node => node.type === 'button' && node.props['aria-label'] === 'folderAction').props.onClick()
+  tree = f.render(Sidebar, props)
   const remove = elements(tree).find(node => node.type === 'button' && node.props['aria-label'] === 'removeWorkspace: C:\\junction')
   assert.ok(remove, 'legacy alias is visible for explicit removal')
   remove.props.onClick()
-  tree = f.render(Page)
-  assert.equal(button(tree, 'save').props.disabled, false)
-  await button(tree, 'save').props.onClick()
+  assert.equal(f.mutations.length, 0)
+  tree = f.render(Sidebar, props)
+  const warning = elements(tree).find(node => node.props?.role === 'alert')
+  assert.ok(elements(warning).some(node => node.children.includes('confirmRemoveWorkspaceHelp')))
+  assert.ok(elements(warning).some(node => node.children.includes('remainingWorkspaces')))
+  assert.ok(elements(warning).some(node => node.children.includes('C:\\work')))
+  assert.ok(elements(warning).some(node => node.children.includes('D:\\one')))
+  await button(tree, 'confirmRemoveWorkspace').props.onClick()
   assert.equal(f.mutations.length, 1)
   const change = f.mutations[0][0].find(item => item.path[0] === 'workspaceRoots')
   assert.deepEqual(JSON.parse(JSON.stringify(change.value)), [{ workspace: 'C:\\work', roots: ['D:\\one'] }])
-  assert.ok(!f.mutations[0][0].some(item => item.path[0] === 'hiddenPaths'), 'unrelated changes must preserve invalid hidden entries')
+  assert.ok(!f.mutations[0][0].some(item => item.path[0] === 'hiddenPaths'))
   assert.equal(f.mutations[0][1], 'test-revision')
 })
 
-test('workspace removal is rejected when settings revision changes', async () => {
+test('sidebar workspace removal is rejected when settings revision changes', async () => {
   const value = { writableRoots: [], workspaceRoots: [{ workspace: 'C:\\work', roots: ['D:\\one'] }, { workspace: 'C:\\junction', roots: ['D:\\two'] }] }
-  const f = fixture({ value }), Page = f.slots.get('settings.section')
+  const f = fixture({ value, hostHome: 'C:\\Users\\user' }), Sidebar = f.slots.get('sidebar.footer.action')
+  const props = { wide: true, useSessions: selector => selector({ byId: { s: { id: 's', cwd: 'C:\\work', retainedBy: { mainView: 1 } } } }) }
+  let tree = f.render(Sidebar, props)
+  elements(tree).find(node => node.type === 'button' && node.props['aria-label'] === 'folderAction').props.onClick()
+  tree = f.render(Sidebar, props)
+  elements(tree).find(node => node.type === 'button' && node.props['aria-label'] === 'removeWorkspace: C:\\junction').props.onClick()
+  f.snapshot.revision = 'new-revision'
+  tree = f.render(Sidebar, props)
+  await button(tree, 'confirmRemoveWorkspace').props.onClick()
+  assert.equal(f.mutations.length, 0)
+  tree = f.render(Sidebar, props)
+  assert.ok(elements(tree).some(node => node.props?.role === 'status' && node.children.includes('conflict')))
+})
+
+test('duplicate workspace cleanup always confirms remaining grants', () => {
+  const value = { writableRoots: [], workspaceRoots: [{ workspace: 'C:\\work', roots: ['D:\\one'] }, { workspace: 'c:\\WORK', roots: ['D:\\two'] }, { workspace: 'C:\\alias', roots: ['D:\\three'] }] }
+  const f = fixture({ value, hostHome: 'C:\\Users\\user' }), Sidebar = f.slots.get('sidebar.footer.action')
+  const props = { wide: true, useSessions: selector => selector({ byId: { s: { id: 's', cwd: 'C:\\work', retainedBy: { mainView: 1 } } } }) }
+  let tree = f.render(Sidebar, props)
+  elements(tree).find(node => node.type === 'button' && node.props['aria-label'] === 'folderAction').props.onClick()
+  tree = f.render(Sidebar, props)
+  assert.equal(button(tree, 'manualAdd').props.disabled, true)
+  assert.ok(elements(tree).some(node => node.props?.role === 'status' && node.children.includes('duplicateWorkspace')))
+  assert.ok(!elements(tree).some(node => node.type === 'button' && node.children.includes('clearConflicts')))
+  elements(tree).find(node => node.type === 'button' && node.props['aria-label'] === 'removeWorkspace: C:\\work').props.onClick()
+  tree = f.render(Sidebar, props)
+  assert.equal(f.mutations.length, 0)
+  const warning = elements(tree).find(node => node.props?.role === 'alert')
+  assert.ok(elements(warning).some(node => node.children.includes('confirmRemoveWorkspaceHelp')))
+  assert.ok(elements(warning).some(node => node.children.includes('D:\\two')))
+  assert.ok(elements(warning).some(node => node.children.includes('D:\\three')))
+  button(tree, 'confirmRemoveWorkspace').props.onClick()
+  assert.deepEqual(JSON.parse(JSON.stringify(f.mutations[0][0][0].value)), value.workspaceRoots.slice(1))
+})
+
+test('removing a final workspace root uses alias-aware confirmation', () => {
+  const value = { writableRoots: [], workspaceRoots: [{ workspace: '/work', roots: ['/one'] }, { workspace: '/alias', roots: ['/two'] }] }
+  const f = fixture({ value }), Sidebar = f.slots.get('sidebar.footer.action')
+  const props = { wide: true, useSessions: selector => selector({ byId: { s: { id: 's', cwd: '/work', retainedBy: { mainView: 1 } } } }) }
+  let tree = f.render(Sidebar, props)
+  elements(tree).find(node => node.type === 'button' && node.props['aria-label'] === 'folderAction').props.onClick()
+  tree = f.render(Sidebar, props)
+  button(tree, 'remove').props.onClick()
+  assert.equal(f.mutations.length, 0)
+  tree = f.render(Sidebar, props)
+  const warning = elements(tree).find(node => node.props?.role === 'alert')
+  const details = elements(tree).find(node => node.type === 'details' && node.props.className === 'wd-workspaces')
+  assert.ok(!elements(details).includes(warning), 'confirmation is visible even when the list is collapsed')
+  assert.equal(warning.props.tabIndex, -1)
+  assert.ok(elements(warning).some(node => node.children.includes('/alias')))
+  assert.ok(elements(warning).some(node => node.children.includes('/two')))
+  button(tree, 'confirmRemoveWorkspace').props.onClick()
+  assert.deepEqual(JSON.parse(JSON.stringify(f.mutations[0][0][0].value)), [value.workspaceRoots[1]])
+})
+
+test('sidebar does not overwrite a malformed workspace list', () => {
+  const f = fixture({ value: { writableRoots: [], workspaceRoots: 'invalid' } }), Sidebar = f.slots.get('sidebar.footer.action')
+  const props = { wide: true, useSessions: selector => selector({ byId: { s: { id: 's', cwd: '/work', retainedBy: { mainView: 1 } } } }) }
+  let tree = f.render(Sidebar, props)
+  elements(tree).find(node => node.type === 'button' && node.props['aria-label'] === 'folderAction').props.onClick()
+  tree = f.render(Sidebar, props)
+  assert.equal(button(tree, 'manualAdd').props.disabled, true)
+  assert.ok(elements(tree).some(node => node.props?.role === 'status' && node.children.includes('invalidWorkspaceConfig')))
+  assert.equal(f.mutations.length, 0)
+})
+
+test('sidebar can clean saved entries without an active session', () => {
+  const value = { writableRoots: [], workspaceRoots: [{ workspace: '/old', roots: ['/old-extra'] }] }
+  const f = fixture({ value }), Sidebar = f.slots.get('sidebar.footer.action')
+  const props = { wide: true, useSessions: selector => selector({ byId: {} }) }
+  let tree = f.render(Sidebar, props)
+  elements(tree).find(node => node.type === 'button' && node.props['aria-label'] === 'folderAction').props.onClick()
+  tree = f.render(Sidebar, props)
+  assert.ok(elements(tree).some(node => node.children.includes('noSession')))
+  const remove = elements(tree).find(node => node.type === 'button' && node.props['aria-label'] === 'removeWorkspace: /old')
+  assert.equal(remove.props.disabled, false)
+  remove.props.onClick()
+  tree = f.render(Sidebar, props)
+  button(tree, 'confirmRemoveWorkspace').props.onClick()
+  assert.deepEqual(JSON.parse(JSON.stringify(f.mutations[0][0][0].value)), [])
+})
+
+test('no-session cleanup is invalidated when a session becomes active', () => {
+  const value = { writableRoots: [], workspaceRoots: [{ workspace: '/old', roots: ['/old-extra'] }] }
+  const f = fixture({ value }), Sidebar = f.slots.get('sidebar.footer.action')
+  let active = {}
+  const props = { wide: true, useSessions: selector => selector({ byId: active }) }
+  let tree = f.render(Sidebar, props)
+  elements(tree).find(node => node.type === 'button' && node.props['aria-label'] === 'folderAction').props.onClick()
+  tree = f.render(Sidebar, props)
+  elements(tree).find(node => node.type === 'button' && node.props['aria-label'] === 'removeWorkspace: /old').props.onClick()
+  active = { s: { id: 's', cwd: '/workspace', retainedBy: { mainView: 1 } } }
+  tree = f.render(Sidebar, props)
+  assert.equal(button(tree, 'confirmRemoveWorkspace').props.disabled, true)
+  button(tree, 'confirmRemoveWorkspace').props.onClick()
+  assert.equal(f.mutations.length, 0)
+})
+
+test('sidebar focus trap includes visible summary and ignores collapsed controls', () => {
+  const f = fixture(), Sidebar = f.slots.get('sidebar.footer.action')
+  const props = { wide: true, useSessions: selector => selector({ byId: {} }) }
+  let tree = f.render(Sidebar, props)
+  elements(tree).find(node => node.type === 'button' && node.props['aria-label'] === 'folderAction').props.onClick()
+  tree = f.render(Sidebar, props)
+  const dialogNode = elements(tree).find(node => node.props?.role === 'dialog')
+  let focused = '', selector = '', prevented = false
+  const first = { getClientRects: () => [1], focus: () => { focused = 'first' } }
+  const summary = { getClientRects: () => [1], focus: () => { focused = 'summary' } }
+  const collapsed = { getClientRects: () => [], focus: () => { focused = 'collapsed' } }
+  const dialog = { querySelectorAll: value => { selector = value; return [first, summary, collapsed] }, contains: () => true, focus() {} }
+  dialogNode.props.ref.current = dialog
+  f.document.activeElement = summary
+  dialogNode.props.onKeyDown({ key: 'Tab', shiftKey: false, preventDefault: () => { prevented = true } })
+  assert.ok(selector.includes('summary'))
+  assert.ok(prevented)
+  assert.equal(focused, 'first')
+})
+
+test('sidebar cleanup remains available for an unsupported network workspace', () => {
+  const value = { writableRoots: [], workspaceRoots: [{ workspace: '\\\\server\\share\\work', roots: ['D:\\shared'] }, { workspace: 'C:\\alias', roots: ['D:\\old'] }] }
+  const f = fixture({ value, hostHome: 'C:\\Users\\user' }), Sidebar = f.slots.get('sidebar.footer.action')
+  const props = { wide: true, useSessions: selector => selector({ byId: { s: { id: 's', cwd: '\\\\server\\share\\work', retainedBy: { mainView: 1 } } } }) }
+  let tree = f.render(Sidebar, props)
+  elements(tree).find(node => node.type === 'button' && node.props['aria-label'] === 'folderAction').props.onClick()
+  tree = f.render(Sidebar, props)
+  assert.equal(button(tree, 'manualAdd').props.disabled, true)
+  const remove = elements(tree).find(node => node.type === 'button' && node.props['aria-label'] === 'removeWorkspace: C:\\alias')
+  assert.equal(remove.props.disabled, false)
+  remove.props.onClick()
+  tree = f.render(Sidebar, props)
+  button(tree, 'confirmRemoveWorkspace').props.onClick()
+  assert.deepEqual(JSON.parse(JSON.stringify(f.mutations[0][0][0].value)), [value.workspaceRoots[0]])
+})
+
+test('sidebar cleanup rejects a changed session and stale descriptor', () => {
+  const value = { writableRoots: [], workspaceRoots: [{ workspace: '/workspace', roots: ['/extra'] }, { workspace: '/old', roots: ['/old-extra'] }] }
+  const f = fixture({ value }), Sidebar = f.slots.get('sidebar.footer.action')
+  let current = { id: 's', cwd: '/workspace', retainedBy: { mainView: 1 } }
+  const props = { wide: true, useSessions: selector => selector({ byId: { [current.id]: current } }) }
+  let tree = f.render(Sidebar, props)
+  elements(tree).find(node => node.type === 'button' && node.props['aria-label'] === 'folderAction').props.onClick()
+  tree = f.render(Sidebar, props)
+  elements(tree).find(node => node.type === 'button' && node.props['aria-label'] === 'removeWorkspace: /old').props.onClick()
+  current = { id: 'other', cwd: '/other', retainedBy: { mainView: 1 } }
+  tree = f.render(Sidebar, props)
+  assert.equal(button(tree, 'confirmRemoveWorkspace').props.disabled, true)
+  button(tree, 'confirmRemoveWorkspace').props.onClick()
+  assert.equal(f.mutations.length, 0)
+  current = { id: 's', cwd: '/workspace', retainedBy: { mainView: 1 } }
+  tree = f.render(Sidebar, props)
+  f.setDescriptorRevision('stale')
+  elements(tree).find(node => node.type === 'button' && node.props['aria-label'] === 'removeWorkspace: /old').props.onClick()
+  tree = f.render(Sidebar, props)
+  assert.ok(elements(tree).some(node => node.props?.role === 'status' && node.children.includes('conflict')))
+  assert.equal(f.mutations.length, 0)
+})
+
+test('hidden path validation switches to the relevant tab', async () => {
+  const f = fixture(), Page = f.slots.get('settings.section')
   f.render(Page)
   let tree = f.render(Page)
-  const remove = elements(tree).find(node => node.type === 'button' && node.props['aria-label'] === 'removeWorkspace: C:\\junction')
-  assert.ok(remove)
-  remove.props.onClick()
-  f.snapshot.revision = 'new-revision'
+  elements(tree).find(node => node.type === 'textarea' && node.props['aria-label'] === 'hiddenLabel').props.onChange({ target: { value: 'relative' } })
   tree = f.render(Page)
+  assert.equal(elements(tree).find(node => node.props?.id === 'writable-panel-writable').props.hidden, false)
   await button(tree, 'save').props.onClick()
-  assert.equal(f.mutations.length, 0)
   tree = f.render(Page)
-  assert.ok(elements(tree).some(node => node.props?.role === 'status' && node.children.includes('conflict')))
+  assert.equal(elements(tree).find(node => node.props?.id === 'writable-panel-hidden').props.hidden, false)
+  assert.equal(f.mutations.length, 0)
 })
 
 async function changeHidden(f, path) {
